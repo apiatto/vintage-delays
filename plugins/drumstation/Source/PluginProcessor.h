@@ -4,6 +4,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <array>
 #include "DrumstationMap.h"
+#include "DrumstationSysex.h"
 
 namespace ParamIDs
 {
@@ -26,6 +27,7 @@ inline constexpr const char* kit          = "kit";          // kit shown on the 
 inline constexpr const char* editVoice    = "editVoice";    // sound shown in the EDIT section
 inline constexpr const char* selectPrefix = "select";       // + section index: SELECT switch positions
 inline constexpr const char* congaSelect  = "congaSelect";
+inline constexpr const char* dumpBody     = "dumpBody";     // last program dump (hex), keeps the unit's utility bytes
 } // namespace StateIDs
 
 // Hardware editor for the Novation DrumStation, in the style of the usual hardware editors:
@@ -33,6 +35,8 @@ inline constexpr const char* congaSelect  = "congaSelect";
 // host is playing. Every sound parameter is a host parameter holding the 0-127 controller value;
 // when it changes (panel, automation, preset) the matching CC goes to the DrumStation.
 // Controllers coming back from the DrumStation's knobs move the parameters without being echoed.
+// Levels have no controller: when one changes, the whole sound goes to the unit's edit buffer as a
+// single-program SysEx dump. A dump sent from the unit's panel (MODE > SAVE > SS) sets every parameter.
 // Notes played on the host track are forwarded to the DrumStation on its receive channel.
 class DrumstationProcessor : public juce::AudioProcessor,
                              private juce::Timer,
@@ -85,8 +89,14 @@ public:
     void requestSendAll();              // program change, then volume and every sound controller
     void requestAudition (int voice);   // note on/off for one sound
 
-    // SysEx received from the DrumStation since the last save (dump decoding comes with phase 2;
-    // until then the editor can save the raw dumps to a .syx file).
+    // Applies the first single-program dump found in a .syx file and sends it to the unit.
+    bool loadDumpFile (const juce::MemoryBlock&);
+    // The editor's sound as a single-program dump message (F0 ... F7).
+    juce::MemoryBlock currentDumpMessage();
+    std::atomic<int> dumpsApplied { 0 };     // single-program dumps read from the unit or a file
+    std::atomic<int> dumpsSent { 0 };
+
+    // SysEx received from the DrumStation since the last save, for SAVE DUMP .SYX.
     std::atomic<int> sysexReceived { 0 };
     juce::MemoryBlock takeReceivedSysex();
 
@@ -110,6 +120,9 @@ private:
     void send (const juce::MidiMessage&);
     void markAllSent();
     void openPortsFromState();
+    void applyDump (const ds::sysex::Body&);       // any thread
+    ds::sysex::Body currentBody();                 // stored dump with the current parameter values
+    void storeBodyInState();
     void rememberPortsAsDefault();
 
     struct Slot
@@ -125,6 +138,15 @@ private:
     // Incoming values waiting to be applied to the parameters on the message thread.
     std::array<std::atomic<int>, 128> pendingIncoming;
     std::atomic<int> pendingIncomingProgram { -1 };
+
+    // Levels, by voice.
+    std::array<Slot, ds::numVoices> levels {};
+    std::array<std::atomic<int>, ds::numVoices> lastLevelSent, pendingIncomingLevel;
+    std::atomic<bool> dumpRequested { false }, bodyChanged { false };
+    double nextDumpAtMs = 0.0;
+
+    juce::SpinLock bodyLock;
+    ds::sysex::Body body = ds::sysex::defaultBody();
 
     std::atomic<bool> sendAllRequested { false }, resyncRequested { false };
     std::atomic<int> auditionRequested { -1 };

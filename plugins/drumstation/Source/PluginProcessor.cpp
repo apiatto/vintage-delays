@@ -8,6 +8,7 @@ constexpr int maxMessagesPerTick = 3;           // ~750 messages/s, below the 10
 constexpr double programHoldOffMs = 150.0;      // let the DrumStation load the program first
 constexpr double auditionMs = 200.0;
 constexpr int auditionVelocity = 100;
+constexpr double dumpIntervalMs = 120.0;        // a 288-byte dump takes about 92 ms on a DIN cable
 
 juce::String twoDigits (int v) { return juce::String (v).paddedLeft ('0', 2); }
 
@@ -47,6 +48,8 @@ DrumstationProcessor::DrumstationProcessor()
 {
     for (auto& p : pendingIncoming)
         p.store (-1);
+    for (auto& p : pendingIncomingLevel)
+        p.store (-1);
 
     for (int v = 0; v < ds::numVoices; ++v)
         for (int c = 0; c < ds::numControls; ++c)
@@ -59,6 +62,11 @@ DrumstationProcessor::DrumstationProcessor()
             byController[(size_t) cc] = { apvts.getRawParameterValue (id), apvts.getParameter (id) };
         }
     byController[ds::ccVolume] = { apvts.getRawParameterValue (ParamIDs::volume), apvts.getParameter (ParamIDs::volume) };
+    for (int v = 0; v < ds::numVoices; ++v)
+    {
+        const auto id = paramId (v, ds::ctlLevel);
+        levels[(size_t) v] = { apvts.getRawParameterValue (id), apvts.getParameter (id) };
+    }
 
     juce::PropertiesFile::Options options;
     options.applicationName = "Drumstation Editor";
@@ -132,11 +140,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout DrumstationProcessor::create
         for (int c = 0; c < ds::numControls; ++c)
         {
             const auto ctl = (ds::Control) c;
-            if (ds::controllerFor (voice, ctl) < 0)
+            if (! ds::hasControl (voice, ctl))
                 continue;
 
             const bool isTune = ctl == ds::ctlTune && String (voice.tuneName) == "Tune";
-            const int def = (ctl == ds::ctlFrontCut || ctl == ds::ctlDistortion) ? 0 : 64;
+            const int def = (ctl == ds::ctlFrontCut || ctl == ds::ctlDistortion) ? 0 : (ctl == ds::ctlLevel ? 127 : 64);
             auto fmt = ctl == ds::ctlPan ? formatPan : (isTune ? formatBipolar : formatUnipolar);
 
             group->addChild (std::make_unique<AudioParameterInt> (
@@ -278,7 +286,97 @@ void DrumstationProcessor::markAllSent()
 {
     for (size_t cc = 0; cc < 128; ++cc)
         lastSent[cc] = byController[cc].value != nullptr ? juce::roundToInt (byController[cc].value->load()) : -1;
+    for (size_t v = 0; v < levels.size(); ++v)
+        lastLevelSent[v] = juce::roundToInt (levels[v].value->load());
     lastProgramSent = juce::roundToInt (apvts.getRawParameterValue (ParamIDs::program)->load());
+}
+
+//==============================================================================
+// Program dumps
+
+ds::sysex::Body DrumstationProcessor::currentBody()
+{
+    ds::sysex::Body b;
+    {
+        const juce::SpinLock::ScopedLockType lock (bodyLock);
+        b = body;
+    }
+    for (int v = 0; v < ds::numVoices; ++v)
+        for (int c = 0; c < ds::numControls; ++c)
+        {
+            const auto ctl = (ds::Control) c;
+            std::atomic<float>* value = nullptr;
+            if (ctl == ds::ctlLevel)
+                value = levels[(size_t) v].value;
+            else if (const int cc = ds::controllerFor (ds::voices[v], ctl); cc >= 0)
+                value = byController[(size_t) cc].value;
+            if (value != nullptr)
+                ds::sysex::setValue (b, v, ctl, juce::roundToInt (value->load()));
+        }
+    return b;
+}
+
+void DrumstationProcessor::applyDump (const ds::sysex::Body& b)
+{
+    {
+        const juce::SpinLock::ScopedLockType lock (bodyLock);
+        body = b;
+    }
+    // The parameters take the dump's values on the message thread; until then the sender holds
+    // these controllers and levels back, so nothing goes back to the unit.
+    for (int v = 0; v < ds::numVoices; ++v)
+        for (int c = 0; c < ds::numControls; ++c)
+        {
+            const auto ctl = (ds::Control) c;
+            const int value = ds::sysex::getValue (b, v, ctl);
+            if (value < 0)
+                continue;
+            if (ctl == ds::ctlLevel)
+            {
+                lastLevelSent[(size_t) v] = value;
+                pendingIncomingLevel[(size_t) v] = value;
+            }
+            else if (const int cc = ds::controllerFor (ds::voices[v], ctl); cc >= 0)
+            {
+                lastSent[(size_t) cc] = value;
+                pendingIncoming[(size_t) cc] = value;
+            }
+        }
+    bodyChanged = true;
+    ++dumpsApplied;
+}
+
+bool DrumstationProcessor::loadDumpFile (const juce::MemoryBlock& data)
+{
+    const auto* bytes = static_cast<const uint8_t*> (data.getData());
+    const size_t size = data.getSize();
+    for (size_t i = 0; i + ds::sysex::singleMessageSize <= size; ++i)
+    {
+        ds::sysex::Body b;
+        if (bytes[i] == 0xf0 && ds::sysex::decodeSingle (bytes + i, ds::sysex::singleMessageSize, b))
+        {
+            applyDump (b);
+            dumpRequested = true;
+            return true;
+        }
+    }
+    return false;
+}
+
+juce::MemoryBlock DrumstationProcessor::currentDumpMessage()
+{
+    const auto m = ds::sysex::encodeSingle (currentBody());
+    return juce::MemoryBlock (m.data(), m.size());
+}
+
+void DrumstationProcessor::storeBodyInState()
+{
+    ds::sysex::Body b;
+    {
+        const juce::SpinLock::ScopedLockType lock (bodyLock);
+        b = body;
+    }
+    apvts.state.setProperty (StateIDs::dumpBody, juce::String::toHexString (b.data(), (int) b.size(), 0), nullptr);
 }
 
 void DrumstationProcessor::processBlock (juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi)
@@ -314,6 +412,7 @@ void DrumstationProcessor::hiResTimerCallback()
         lastProgramSent = -1;
         for (auto& v : lastSent)
             v = -1;
+        dumpRequested = true;
     }
 
     // Audition: one note, released after a short time.
@@ -351,6 +450,27 @@ void DrumstationProcessor::hiResTimerCallback()
     if (now < holdOffUntilMs)
         return;
 
+    // Levels: the whole sound goes to the edit buffer as one dump, at most every dumpIntervalMs.
+    bool levelChanged = false;
+    for (size_t v = 0; v < levels.size() && ! levelChanged; ++v)
+        levelChanged = pendingIncomingLevel[v].load() < 0
+                    && juce::roundToInt (levels[v].value->load()) != lastLevelSent[v].load();
+    if ((levelChanged || dumpRequested.load()) && now >= nextDumpAtMs)
+    {
+        dumpRequested = false;
+        const auto b = currentBody();
+        const auto m = ds::sysex::encodeSingle (b);
+        send (juce::MidiMessage (m.data(), (int) m.size()));
+        ++dumpsSent;
+        // The dump carries every controller value too.
+        for (int v = 0; v < ds::numVoices; ++v)
+        {
+            lastLevelSent[(size_t) v] = ds::sysex::getValue (b, v, ds::ctlLevel);
+        }
+        nextDumpAtMs = now + dumpIntervalMs;
+        return;
+    }
+
     int budget = maxMessagesPerTick;
     for (size_t cc = 0; cc < 128 && budget > 0; ++cc)
     {
@@ -376,11 +496,16 @@ void DrumstationProcessor::handleIncomingMidiMessage (juce::MidiInput*, const ju
         if (m.getSysExDataSize() > 0 && (body[0] == 0x7e || body[0] == 0x7f))
             return;
 
-        // Dump decoding: phase 2, once the format is known. Keep the raw bytes (F0 ... F7).
-        const juce::ScopedLock sl (sysexLock);
-        sysexLog.append (m.getRawData(), (size_t) m.getRawDataSize());
-        ++sysexReceived;
+        {
+            const juce::ScopedLock sl (sysexLock);
+            sysexLog.append (m.getRawData(), (size_t) m.getRawDataSize());
+            ++sysexReceived;
+        }
         midiInActivity = true;
+
+        ds::sysex::Body b;
+        if (ds::sysex::decodeSingle (m.getRawData(), (size_t) m.getRawDataSize(), b))
+            applyDump (b);
         return;
     }
     if (m.getChannel() != txChannelCached.load())
@@ -431,6 +556,23 @@ void DrumstationProcessor::timerCallback()
         pendingIncoming[cc] = -1;
     }
 
+    for (size_t v = 0; v < levels.size(); ++v)
+    {
+        const int value = pendingIncomingLevel[v].load();
+        if (value < 0)
+            continue;
+        if (auto* p = levels[v].param)
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (p->convertTo0to1 ((float) value));
+            p->endChangeGesture();
+        }
+        pendingIncomingLevel[v] = -1;
+    }
+
+    if (bodyChanged.exchange (false))
+        storeBodyInState();
+
     const int prog = pendingIncomingProgram.load();
     if (prog >= 0)
     {
@@ -461,6 +603,16 @@ void DrumstationProcessor::setStateInformation (const void* data, int sizeInByte
     const auto& s = apvts.state;
     rxChannelCached = juce::jlimit (1, 16, (int) s.getProperty (StateIDs::rxChannel, 10));
     txChannelCached = juce::jlimit (1, 16, (int) s.getProperty (StateIDs::txChannel, 10));
+
+    {
+        juce::MemoryBlock hex;
+        hex.loadFromHexString (s.getProperty (StateIDs::dumpBody).toString());
+        if (hex.getSize() == ds::sysex::singleBodyBytes)
+        {
+            const juce::SpinLock::ScopedLockType lock (bodyLock);
+            std::memcpy (body.data(), hex.getData(), body.size());
+        }
+    }
 
     openPortsFromState();
     // Total recall: the project's sound goes to the DrumStation when the project opens.

@@ -85,7 +85,9 @@ Il pannello riprende quello dell'unità di Ale: nero con le fasce rosse (disegna
   **SEND TO UNIT** fa lo stesso a mano. Un cambio di programma da solo non rimanda i controller.
 - Le note della traccia vanno all'unità sul canale RX. AUDITION suona il suono selezionato
   (mappa note 808/909 come GEN MIDI SET dell'unità).
-- Level dei singoli suoni e funzioni Utility non hanno CC: arrivano con la fase 2 (dump SysEx).
+- Il Level dei singoli suoni non ha CC: quando giri una manopola LEVEL il plugin manda l'intero suono come dump SysEx nel buffer di edit (sull'unità WRITE deve stare su PROTECT, altrimenti il dump sovrascrive il programma).
+- Lettura dall'unità: MODE fino a SAVE, SS, + sulla DrumStation; il plugin legge il dump e aggiorna tutte le manopole. LOAD .SYX carica un dump da file e lo manda all'unità, SAVE DUMP .SYX salva i dump ricevuti (o il suono del plugin).
+- Le funzioni Utility (velocity, uscite, note-off) stanno nel dump ma non sono ancora decodificate: il plugin le conserva così come arrivano. Formato del dump in `plugins/drumstation/Source/DrumstationSysex.h`.
   Intanto **SAVE DUMP .SYX** salva i dump ricevuti dall'unità (MODE 5 - SAVE sul DrumStation).
 
 Mappa MIDI in `plugins/drumstation/Source/DrumstationMap.h`; test: `drumstation_midi_test` (ctest).

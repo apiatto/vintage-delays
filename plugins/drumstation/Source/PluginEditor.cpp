@@ -216,9 +216,6 @@ DrumstationPanel::DrumstationPanel (DrumstationProcessor& p) : proc (p)
             setupKnob (*k);
             k->slider.onDragStart = [this, s] { setEditVoice (voiceForSection (s)); };
         }
-        sec.level.slider.setEnabled (false);
-        sec.level.slider.setValue (100.0, juce::dontSendNotification);
-        sec.level.slider.setTooltip ("Level: not a MIDI controller on the DrumStation (SysEx, coming with phase 2)");
 
         auto makeSwitch = [this, s] (int n, const juce::Identifier& prop)
         {
@@ -284,13 +281,13 @@ DrumstationPanel::DrumstationPanel (DrumstationProcessor& p) : proc (p)
     };
     refreshPortLists();
 
-    for (auto* b : { &sendButton, &syncButton, &recallButton, &saveDumpButton })
+    for (auto* b : { &sendButton, &loadButton, &recallButton, &saveDumpButton })
     {
         addAndMakeVisible (*b);
         b->getProperties().set ("setup", true);
     }
     sendButton.setButtonText ("SEND TO UNIT");
-    sendButton.setTooltip ("Sends program, volume and every sound controller to the DrumStation");
+    sendButton.setTooltip ("Sends program, the whole sound (SysEx dump, levels included) and every controller to the DrumStation");
     sendButton.onClick = [this] { proc.requestSendAll(); };
 
     recallButton.setButtonText ("RECALL ON LOAD");
@@ -299,13 +296,28 @@ DrumstationPanel::DrumstationPanel (DrumstationProcessor& p) : proc (p)
     recallButton.setTooltip ("When the project opens, send the stored sound to the DrumStation (total recall)");
     recallButton.onClick = [this] { proc.apvts.state.setProperty (StateIDs::recallOnLoad, recallButton.getToggleState(), nullptr); };
 
-    syncButton.setButtonText ("SYNC FROM UNIT");
-    syncButton.setEnabled (false);
-    syncButton.setTooltip ("Reads the patch from the DrumStation (press SAVE on the unit): coming with phase 2, "
-                           "once the dump format is decoded");
+    loadButton.setButtonText ("LOAD .SYX");
+    loadButton.setTooltip ("Loads a single-program dump (.syx) into the editor and sends it to the DrumStation");
+    loadButton.onClick = [this]
+    {
+        fileChooser = std::make_unique<juce::FileChooser> ("Load DrumStation dump",
+            juce::File::getSpecialLocation (juce::File::userDocumentsDirectory), "*.syx");
+        fileChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                                  [this] (const juce::FileChooser& fc)
+                                  {
+                                      const auto file = fc.getResult();
+                                      juce::MemoryBlock data;
+                                      if (file == juce::File() || ! file.loadFileAsData (data))
+                                          return;
+                                      loadStatus = proc.loadDumpFile (data) ? "Loaded " + file.getFileName()
+                                                                            : "No single-program dump in " + file.getFileName();
+                                      repaint();
+                                  });
+    };
 
     saveDumpButton.setButtonText ("SAVE DUMP .SYX");
-    saveDumpButton.setTooltip ("Saves the SysEx dumps received from the DrumStation to a .syx file");
+    saveDumpButton.setTooltip ("Saves the dumps received from the DrumStation to a .syx file; "
+                               "with none received, saves the editor's sound as a single-program dump");
     saveDumpButton.onClick = [this]
     {
         fileChooser = std::make_unique<juce::FileChooser> ("Save DrumStation dump",
@@ -317,7 +329,9 @@ DrumstationPanel::DrumstationPanel (DrumstationProcessor& p) : proc (p)
                                       const auto file = fc.getResult();
                                       if (file == juce::File())
                                           return;
-                                      const auto data = proc.takeReceivedSysex();
+                                      auto data = proc.takeReceivedSysex();
+                                      if (data.isEmpty())
+                                          data = proc.currentDumpMessage();
                                       file.replaceWithData (data.getData(), data.getSize());
                                       repaint();
                                   });
@@ -348,7 +362,7 @@ void DrumstationPanel::setupKnob (Knob& k, bool)
 void DrumstationPanel::bind (Knob& k, int voice, ds::Control c, bool bipolarScale)
 {
     k.attachment.reset();
-    const bool exists = voice >= 0 && ds::controllerFor (ds::voices[voice], c) >= 0;
+    const bool exists = voice >= 0 && ds::hasControl (ds::voices[voice], c);
     k.slider.setEnabled (exists);
     k.scaleLeft = bipolarScale ? "-5" : "0";
     k.scaleRight = bipolarScale ? "+5" : "10";
@@ -358,9 +372,10 @@ void DrumstationPanel::bind (Knob& k, int voice, ds::Control c, bool bipolarScal
             proc.apvts, DrumstationProcessor::paramId (voice, c), k.slider);
         const auto& v = ds::voices[voice];
         k.slider.setTooltip (juce::String (v.name) + " " + ds::controlName (v, c)
-                             + " (CC " + juce::String (ds::controllerFor (v, c)) + ")");
+                             + (c == ds::ctlLevel ? juce::String (" (sent as a SysEx program dump)")
+                                                  : " (CC " + juce::String (ds::controllerFor (v, c)) + ")"));
         const bool startsAtZero = c == ds::ctlFrontCut || c == ds::ctlDistortion;
-        k.slider.setDoubleClickReturnValue (true, startsAtZero ? 0.0 : 64.0);
+        k.slider.setDoubleClickReturnValue (true, startsAtZero ? 0.0 : (c == ds::ctlLevel ? 127.0 : 64.0));
     }
     else
     {
@@ -390,7 +405,7 @@ void DrumstationPanel::rebindAll()
         bind (sec.tune, sec.voice, ds::ctlTune, ! tuneIsTone);
         bind (sec.b1, sec.voice, ds::ctlB1, false);
         bind (sec.b2, sec.voice, ds::ctlB2, false);
-        sec.level.slider.setEnabled (false);
+        bind (sec.level, sec.voice, ds::ctlLevel, false);
     }
     const int kit = (int) proc.apvts.state.getProperty (StateIDs::kit, 1);
     kit808.setToggleState (kit == ds::kit808, juce::dontSendNotification);
@@ -537,7 +552,6 @@ void DrumstationPanel::timerCallback()
 
     rxBox.setSelectedId (proc.getRxChannel(), juce::dontSendNotification);
     txBox.setSelectedId (proc.getTxChannel(), juce::dontSendNotification);
-    saveDumpButton.setEnabled (proc.sysexReceived.load() > 0);
     repaint();
 }
 
@@ -816,9 +830,12 @@ void DrumstationPanel::paint (juce::Graphics& g)
         label (txBox, "TX CH", 44.0f);
 
         juce::String status = proc.isOutputOpen() ? "Output open" : "No MIDI output selected";
-        const int sysex = proc.sysexReceived.load();
-        if (sysex > 0)
-            status << "  |  SysEx received: " << sysex;
+        if (loadStatus.isNotEmpty())
+            status << "  |  " << loadStatus;
+        else if (proc.dumpsApplied.load() > 0)
+            status << "  |  Patch read from the unit";
+        else
+            status << "  |  To read the unit: MODE > SAVE, SS, +";
         g.setColour (proc.isOutputOpen() ? juce::Colour (0xff9a9a9a) : red);
         g.setFont (juce::FontOptions (10.5f));
         g.drawText (status, R (1560.0f, (float) panelHeight, 380.0f, (float) stripHeight), juce::Justification::centredRight);
@@ -889,7 +906,7 @@ void DrumstationPanel::resized()
     txBox.setBounds (1006, y, 56, h);
     recallButton.setBounds (1086, y, 132, h);
     sendButton.setBounds (1226, y, 106, h);
-    syncButton.setBounds (1340, y, 116, h);
+    loadButton.setBounds (1340, y, 116, h);
     saveDumpButton.setBounds (1464, y, 120, h);
 }
 

@@ -69,7 +69,8 @@ inline constexpr Voice voices[] = {
 inline constexpr int numVoices = (int) (sizeof (voices) / sizeof (voices[0]));
 
 // The controls a voice can have, in the order the parameters are created.
-enum Control { ctlTune = 0, ctlB1, ctlB2, ctlFrontCut, ctlPan, ctlDistortion, numControls };
+// ctlLevel has no controller: it only exists in the SysEx program dump.
+enum Control { ctlTune = 0, ctlB1, ctlB2, ctlFrontCut, ctlPan, ctlDistortion, ctlLevel, numControls };
 
 inline int controllerFor (const Voice& v, Control c)
 {
@@ -81,6 +82,7 @@ inline int controllerFor (const Voice& v, Control c)
         case ctlFrontCut:   return v.ccFrontCut;
         case ctlPan:        return v.ccPan;
         case ctlDistortion: return v.ccDistortion;
+        case ctlLevel:      break;
         case numControls:   break;
     }
     return -1;
@@ -96,6 +98,7 @@ inline const char* controlName (const Voice& v, Control c)
         case ctlFrontCut:   return "Front Cut";
         case ctlPan:        return "Pan";
         case ctlDistortion: return "Distortion";
+        case ctlLevel:      return "Level";
         case numControls:   break;
     }
     return "";
@@ -103,8 +106,14 @@ inline const char* controlName (const Voice& v, Control c)
 
 inline const char* controlSuffix (Control c)
 {
-    static const char* suffixes[] = { "tune", "b1", "b2", "fcut", "pan", "dist" };
+    static const char* suffixes[] = { "tune", "b1", "b2", "fcut", "pan", "dist", "level" };
     return suffixes[(int) c];
+}
+
+// True if the sound has this control (every sound has a level).
+inline bool hasControl (const Voice& v, Control c)
+{
+    return c == ctlLevel || controllerFor (v, c) >= 0;
 }
 
 // Index of the voice at a panel position, or -1 if the kit has no sound there

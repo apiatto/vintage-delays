@@ -1,6 +1,7 @@
 // MIDI behaviour of the Drumstation Editor, without hardware: the output port is replaced by a sink.
 #include "../Source/PluginProcessor.h"
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 namespace
@@ -76,11 +77,17 @@ int main()
         proc.runSenderTick();
         juce::Thread::sleep (2);
     }
-    int controllers = 0;
+    int controllers = 0, dumps = 0;
     for (const auto& m : sent)
+    {
         if (m.isController())
             ++controllers;
+        if (m.isSysEx() && m.getRawDataSize() == ds::sysex::singleMessageSize)
+            ++dumps;
+    }
     check (! sent.empty() && sent[0].isProgramChange(), "send all starts with a program change");
+    check (sent.size() > 1 && sent[1].isSysEx(), "send all: the program dump follows the program change");
+    check (dumps == 1, "send all sends one program dump (levels included)");
     check (controllers == 101, "send all sends volume + 100 sound controllers");
     sent.clear();
 
@@ -112,6 +119,45 @@ int main()
     const juce::uint8 tuning[] = { 0x7f, 0x00, 0x04, 0x03, 0x00, 0x40 };
     proc.receiveForTest (juce::MidiMessage::createSysExMessage (tuning, sizeof (tuning)));
     check (proc.sysexReceived.load() == 0, "universal sysex (host tuning) ignored");
+
+    // A program dump from the unit (probe 2: every controller n set to 127 - n) sets the parameters.
+    sent.clear();
+    juce::MemoryBlock rev;
+    juce::File (DRUMSTATION_TEST_DUMPS).getChildFile ("probe-2-rev.syx").loadFileAsData (rev);
+    proc.receiveForTest (juce::MidiMessage (rev.getData(), (int) rev.getSize()));
+    proc.applyIncomingForTest();
+    auto value = [&proc] (int voice, ds::Control c)
+    {
+        return juce::roundToInt (proc.apvts.getRawParameterValue (DrumstationProcessor::paramId (voice, c))->load());
+    };
+    check (proc.dumpsApplied.load() == 1, "single-program dump decoded");
+    check (value (sd808, ds::ctlTune) == 127 - 29, "dump: 808 snare tune (CC 29) = 98");
+    check (value (bd909, ds::ctlFrontCut) == 127 - 105, "dump: 909 bass drum front cut (CC 105) = 22");
+    check (value (bd909, ds::ctlLevel) == 0x74, "dump: 909 bass drum level = 116");
+    check (value (bd909, ds::ctlPan) == 16, "dump: 909 bass drum pan (CC 106 = 21) reads back as 16");
+    const int hc808 = ds::findVoice (ds::kit808, ds::secCongas, 2);
+    check (value (hc808, ds::ctlTune) == 127 - 71, "dump: 808 high conga tune (CC 71) = 56");
+    for (int i = 0; i < 50; ++i)
+        proc.runSenderTick();
+    check (sent.empty(), "dump from the unit not echoed");
+
+    // A level change sends the whole sound as a dump, with the new level and the other values kept.
+    setParam (proc, DrumstationProcessor::paramId (bd909, ds::ctlLevel), 50);
+    juce::Thread::sleep (130);
+    proc.runSenderTick();
+    ds::sysex::Body out {};
+    const bool decoded = sent.size() == 1 && sent[0].isSysEx()
+                      && ds::sysex::decodeSingle (sent[0].getRawData(), (size_t) sent[0].getRawDataSize(), out);
+    check (decoded, "level change -> one single-program dump");
+    check (decoded && ds::sysex::getValue (out, bd909, ds::ctlLevel) == 50, "dump carries 909 bass drum level 50");
+    check (decoded && ds::sysex::getValue (out, sd808, ds::ctlTune) == 98, "dump keeps 808 snare tune");
+
+    // The dump re-encodes byte for byte (flags and utility bytes kept).
+    ds::sysex::Body original {};
+    ds::sysex::decodeSingle (static_cast<const uint8_t*> (rev.getData()), rev.getSize(), original);
+    const auto again = ds::sysex::encodeSingle (original);
+    check (again.size() == rev.getSize() && std::memcmp (again.data(), rev.getData(), again.size()) == 0,
+           "dump re-encodes identically");
 
     std::printf ("%s\n", failures == 0 ? "all passed" : "FAILED");
     return failures == 0 ? 0 : 1;

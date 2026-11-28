@@ -104,7 +104,8 @@ private:
     // MIDI setup strip.
     void refreshPortLists();
     juce::ComboBox outBox, inBox, rxBox, txBox;
-    juce::TextButton sendButton, syncButton, recallButton, saveDumpButton;
+    juce::TextButton sendButton, loadButton, recallButton, saveDumpButton;
+    juce::String loadStatus;
     std::unique_ptr<juce::FileChooser> fileChooser;
     int portRefreshCountdown = 0;
     juce::StringArray outIds, inIds;

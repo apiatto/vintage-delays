@@ -50,7 +50,8 @@ target_link_libraries(DrumstationEditor
 juce_add_console_app(drumstation_midi_test PRODUCT_NAME "drumstation_midi_test")
 target_sources(drumstation_midi_test PRIVATE tests/midi_test.cpp ${DRUMSTATION_SOURCES})
 target_compile_definitions(drumstation_midi_test PRIVATE ${DRUMSTATION_DEFINITIONS}
-    JucePlugin_Name="Drumstation Editor")
+    JucePlugin_Name="Drumstation Editor"
+    DRUMSTATION_TEST_DUMPS="${CMAKE_CURRENT_SOURCE_DIR}/tests/dumps")
 target_link_libraries(drumstation_midi_test PRIVATE
     juce::juce_audio_utils
     juce::juce_recommended_config_flags)
