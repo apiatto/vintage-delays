@@ -281,11 +281,15 @@ DrumstationPanel::DrumstationPanel (DrumstationProcessor& p) : proc (p)
     };
     refreshPortLists();
 
-    for (auto* b : { &sendButton, &loadButton, &recallButton, &saveDumpButton })
+    for (auto* b : { &programsButton, &sendButton, &loadButton, &recallButton, &saveDumpButton })
     {
         addAndMakeVisible (*b);
         b->getProperties().set ("setup", true);
     }
+    programsButton.setButtonText ("PROGRAMS");
+    programsButton.setTooltip ("The unit's 40 programs: choose one, or rename a user program");
+    programsButton.onClick = [this] { showProgramList(); };
+
     sendButton.setButtonText ("SEND TO UNIT");
     sendButton.setTooltip ("Sends program, the whole sound (SysEx dump, levels included) and every controller to the DrumStation");
     sendButton.onClick = [this] { proc.requestSendAll(); };
@@ -393,6 +397,56 @@ int DrumstationPanel::voiceForSection (int s) const
     if (s == ds::secCongas)
         sel = sel == 0 ? (int) state.getProperty (StateIDs::congaSelect, 0) : sel + 2;
     return ds::findVoice (kit, (ds::Section) s, sel);
+}
+
+void DrumstationPanel::showProgramList()
+{
+    const int current = proc.getCurrentProgram();
+    juce::PopupMenu menu, factory, user;
+    for (int p = 0; p < ds::numPrograms; ++p)
+    {
+        juce::String text = juce::String (p).paddedLeft ('0', 2) + "   " + proc.getProgramName (p);
+        if (! proc.hasProgramInLibrary (p))
+            text << "   (not learned)";
+        (p < ds::numFactoryPrograms ? factory : user).addItem (p + 1, text, true, p == current);
+    }
+    menu.addSectionHeader ("Factory");
+    for (juce::PopupMenu::MenuItemIterator it (factory); it.next();)
+        menu.addItem (it.getItem());
+    menu.addSectionHeader ("User");
+    for (juce::PopupMenu::MenuItemIterator it (user); it.next();)
+        menu.addItem (it.getItem());
+    menu.addSeparator();
+    menu.addItem (1000, "Rename program " + juce::String (current).paddedLeft ('0', 2) + "...",
+                  current >= ds::numFactoryPrograms);
+    menu.addItem (1001, "Programs not learned: choose one on the unit, then MODE > SAVE, SS, +", false, false);
+
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&programsButton),
+                        [this, current] (int result)
+                        {
+                            if (result == 1000)
+                                renameProgram (current);
+                            else if (result >= 1 && result <= ds::numPrograms)
+                                proc.setCurrentProgram (result - 1);
+                            repaint();
+                        });
+}
+
+void DrumstationPanel::renameProgram (int program)
+{
+    renameWindow = std::make_unique<juce::AlertWindow> ("Rename program " + juce::String (program).paddedLeft ('0', 2),
+                                                        "Name shown in the editor (the unit has no program names).",
+                                                        juce::MessageBoxIconType::NoIcon, this);
+    renameWindow->addTextEditor ("name", proc.getProgramName (program));
+    renameWindow->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    renameWindow->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    renameWindow->enterModalState (true, juce::ModalCallbackFunction::create ([this, program] (int result)
+    {
+        if (result == 1 && renameWindow != nullptr)
+            proc.changeProgramName (program, renameWindow->getTextEditorContents ("name"));
+        renameWindow.reset();
+        repaint();
+    }), false);
 }
 
 void DrumstationPanel::rebindAll()
@@ -837,10 +891,14 @@ void DrumstationPanel::paint (juce::Graphics& g)
         else if (loadStatus.isNotEmpty())
             status << "  |  " << loadStatus;
         else
-            status << "  |  Library: " << proc.programsInLibrary() << "/" << ds::numPrograms << " programs";
+        {
+            const int program = proc.getCurrentProgram();
+            status << "  |  " << juce::String (program).paddedLeft ('0', 2) << " " << proc.getProgramName (program)
+                   << "  |  Library " << proc.programsInLibrary() << "/" << ds::numPrograms;
+        }
         g.setColour (proc.isOutputOpen() ? juce::Colour (0xff9a9a9a) : red);
         g.setFont (juce::FontOptions (10.5f));
-        g.drawText (status, R (1592.0f, (float) panelHeight, 380.0f, (float) stripHeight), juce::Justification::centredRight);
+        g.drawText (status, R (1426.0f, (float) panelHeight, 560.0f, (float) stripHeight), juce::Justification::centredRight);
     }
 }
 
@@ -902,14 +960,15 @@ void DrumstationPanel::resized()
 
     // Setup strip.
     const int y = panelHeight + 11, h = 22;
-    outBox.setBounds (156, y, 300, h);
-    rxBox.setBounds (512, y, 56, h);
-    inBox.setBounds (650, y, 300, h);
-    txBox.setBounds (1006, y, 56, h);
-    recallButton.setBounds (1086, y, 132, h);
-    sendButton.setBounds (1226, y, 106, h);
-    loadButton.setBounds (1340, y, 116, h);
-    saveDumpButton.setBounds (1464, y, 120, h);
+    outBox.setBounds (100, y, 230, h);
+    rxBox.setBounds (382, y, 52, h);
+    inBox.setBounds (500, y, 230, h);
+    txBox.setBounds (782, y, 52, h);
+    programsButton.setBounds (850, y, 96, h);
+    recallButton.setBounds (954, y, 128, h);
+    sendButton.setBounds (1090, y, 106, h);
+    loadButton.setBounds (1204, y, 86, h);
+    saveDumpButton.setBounds (1298, y, 120, h);
 }
 
 //==============================================================================

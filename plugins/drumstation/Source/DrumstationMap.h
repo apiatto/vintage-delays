@@ -128,5 +128,15 @@ inline int findVoice (Kit kit, Section section, int select)
 
 inline constexpr int ccVolume = 7;
 inline constexpr int numPrograms = 40;   // 00-24 factory, 25-39 user
+inline constexpr int numFactoryPrograms = 25;
+
+// Factory kits, programs 00-24 (owner's manual, "Factory Program List", page 44).
+inline constexpr const char* factoryProgramNames[numFactoryPrograms] = {
+    "Classic TR909 V1", "'FX' TR909/TR808", "'Garage' 909/808", "Classic TR909 V2", "'Hardcore' TR909",
+    "'Rave/Jungle' TR808", "Classic TR808 V1", "'Tune Me Up'", "'Cut' TR909", "'Dynamic' TR909",
+    "'Cut' TR808", "'Grunge' TR909", "'Dynamic' TR808", "'Grunge' TR808", "Classic TR909 V3",
+    "'Power' TR909", "'Power' TR808", "'A Bit Off' TR909", "'A Bit Off' TR808", "'Velo' TR909",
+    "'VeloDis' TR909", "'VeloTom' TR909", "'VeloTom' TR808", "Classic TR909 Ind.", "Classic TR808 Ind.",
+};
 
 } // namespace ds

@@ -718,6 +718,40 @@ void DrumstationProcessor::setStateInformation (const void* data, int sizeInByte
         resyncRequested = true;
 }
 
+int DrumstationProcessor::getCurrentProgram()
+{
+    return juce::roundToInt (apvts.getRawParameterValue (ParamIDs::program)->load());
+}
+
+void DrumstationProcessor::setCurrentProgram (int program)
+{
+    if (auto* p = apvts.getParameter (ParamIDs::program); p != nullptr && juce::isPositiveAndBelow (program, ds::numPrograms))
+    {
+        p->beginChangeGesture();
+        p->setValueNotifyingHost (p->convertTo0to1 ((float) program));
+        p->endChangeGesture();
+    }
+}
+
+const juce::String DrumstationProcessor::getProgramName (int program)
+{
+    if (juce::isPositiveAndBelow (program, ds::numFactoryPrograms))
+        return ds::factoryProgramNames[program];
+    const auto key = "name" + juce::String (program).paddedLeft ('0', 2);
+    const auto name = appProperties.getUserSettings()->getValue (key);
+    return name.isNotEmpty() ? name : "User " + juce::String (program).paddedLeft ('0', 2);
+}
+
+void DrumstationProcessor::changeProgramName (int program, const juce::String& name)
+{
+    if (program < ds::numFactoryPrograms || program >= ds::numPrograms)
+        return;
+    auto* settings = appProperties.getUserSettings();
+    settings->setValue ("name" + juce::String (program).paddedLeft ('0', 2), name.trim().substring (0, 24));
+    settings->saveIfNeeded();
+    updateHostDisplay (ChangeDetails().withProgramChanged (true));
+}
+
 juce::AudioProcessorEditor* DrumstationProcessor::createEditor()
 {
     return new DrumstationEditor (*this);

@@ -103,8 +103,11 @@ private:
 
     // MIDI setup strip.
     void refreshPortLists();
+    void showProgramList();
+    void renameProgram (int program);
+    std::unique_ptr<juce::AlertWindow> renameWindow;
     juce::ComboBox outBox, inBox, rxBox, txBox;
-    juce::TextButton sendButton, loadButton, recallButton, saveDumpButton;
+    juce::TextButton programsButton, sendButton, loadButton, recallButton, saveDumpButton;
     juce::String loadStatus;
     std::unique_ptr<juce::FileChooser> fileChooser;
     int portRefreshCountdown = 0;
