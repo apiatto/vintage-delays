@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
@@ -94,6 +95,8 @@ DrumstationProcessor::DrumstationProcessor()
     rxChannelCached = juce::jlimit (1, 16, (int) s.getProperty (StateIDs::rxChannel));
     txChannelCached = juce::jlimit (1, 16, (int) s.getProperty (StateIDs::txChannel));
 
+    loadLibrary();
+    shownProgram = juce::roundToInt (apvts.getRawParameterValue (ParamIDs::program)->load());
     markAllSent();
     openPortsFromState();
 
@@ -369,6 +372,81 @@ juce::MemoryBlock DrumstationProcessor::currentDumpMessage()
     return juce::MemoryBlock (m.data(), m.size());
 }
 
+void DrumstationProcessor::storeInLibrary (int program, const ds::sysex::Body& b)
+{
+    if (! juce::isPositiveAndBelow (program, ds::numPrograms))
+        return;
+    {
+        const juce::SpinLock::ScopedLockType lock (libraryLock);
+        library[(size_t) program] = b;
+        inLibrary[(size_t) program] = true;
+    }
+    libraryChanged = true;
+}
+
+void DrumstationProcessor::loadFromLibrary (int program)
+{
+    ds::sysex::Body b;
+    {
+        const juce::SpinLock::ScopedLockType lock (libraryLock);
+        if (! juce::isPositiveAndBelow (program, ds::numPrograms) || ! inLibrary[(size_t) program])
+        {
+            lastProgramMissing = program;
+            return;
+        }
+        b = library[(size_t) program];
+    }
+    lastProgramMissing = -1;
+    applyDump (b);
+    --dumpsApplied;   // not a dump from the unit
+}
+
+bool DrumstationProcessor::hasProgramInLibrary (int program) const
+{
+    const juce::SpinLock::ScopedLockType lock (libraryLock);
+    return juce::isPositiveAndBelow (program, ds::numPrograms) && inLibrary[(size_t) program];
+}
+
+int DrumstationProcessor::programsInLibrary() const
+{
+    const juce::SpinLock::ScopedLockType lock (libraryLock);
+    return (int) std::count (inLibrary.begin(), inLibrary.end(), true);
+}
+
+void DrumstationProcessor::loadLibrary()
+{
+    auto* settings = appProperties.getUserSettings();
+    const juce::SpinLock::ScopedLockType lock (libraryLock);
+    for (int p = 0; p < ds::numPrograms; ++p)
+    {
+        juce::MemoryBlock hex;
+        hex.loadFromHexString (settings->getValue ("program" + juce::String (p).paddedLeft ('0', 2)));
+        inLibrary[(size_t) p] = hex.getSize() == ds::sysex::singleBodyBytes;
+        if (inLibrary[(size_t) p])
+            std::memcpy (library[(size_t) p].data(), hex.getData(), ds::sysex::singleBodyBytes);
+    }
+}
+
+void DrumstationProcessor::saveLibrary()
+{
+    auto* settings = appProperties.getUserSettings();
+    settings->reload();   // another instance may have added programs
+    for (int p = 0; p < ds::numPrograms; ++p)
+    {
+        ds::sysex::Body b;
+        bool known;
+        {
+            const juce::SpinLock::ScopedLockType lock (libraryLock);
+            known = inLibrary[(size_t) p];
+            b = library[(size_t) p];
+        }
+        if (known)
+            settings->setValue ("program" + juce::String (p).paddedLeft ('0', 2),
+                                juce::String::toHexString (b.data(), (int) b.size(), 0));
+    }
+    settings->saveIfNeeded();
+}
+
 void DrumstationProcessor::storeBodyInState()
 {
     ds::sysex::Body b;
@@ -445,6 +523,9 @@ void DrumstationProcessor::hiResTimerCallback()
         send (juce::MidiMessage::programChange (rx, program));
         lastProgramSent = program;
         holdOffUntilMs = now + programHoldOffMs;
+        // A new program (not a resend): show its sound if the library knows it.
+        if (program != shownProgram.exchange (program))
+            loadFromLibrary (program);
     }
 
     if (now < holdOffUntilMs)
@@ -504,8 +585,17 @@ void DrumstationProcessor::handleIncomingMidiMessage (juce::MidiInput*, const ju
         midiInActivity = true;
 
         ds::sysex::Body b;
+        std::array<ds::sysex::Body, ds::sysex::numUserPrograms> all;
         if (ds::sysex::decodeSingle (m.getRawData(), (size_t) m.getRawDataSize(), b))
+        {
             applyDump (b);
+            storeInLibrary (shownProgram.load(), b);
+        }
+        else if (ds::sysex::decodeAll (m.getRawData(), (size_t) m.getRawDataSize(), all))
+        {
+            for (int p = 0; p < ds::sysex::numUserPrograms; ++p)
+                storeInLibrary (ds::sysex::firstUserProgram + p, all[(size_t) p]);
+        }
         return;
     }
     if (m.getChannel() != txChannelCached.load())
@@ -523,9 +613,12 @@ void DrumstationProcessor::handleIncomingMidiMessage (juce::MidiInput*, const ju
     }
     else if (m.isProgramChange() && m.getProgramChangeNumber() < ds::numPrograms)
     {
-        lastProgramSent = m.getProgramChangeNumber();
-        pendingIncomingProgram = m.getProgramChangeNumber();
+        const int program = m.getProgramChangeNumber();
+        lastProgramSent = program;
+        pendingIncomingProgram = program;
         midiInActivity = true;
+        if (program != shownProgram.exchange (program))
+            loadFromLibrary (program);
     }
 }
 
@@ -572,6 +665,8 @@ void DrumstationProcessor::timerCallback()
 
     if (bodyChanged.exchange (false))
         storeBodyInState();
+    if (libraryChanged.exchange (false))
+        saveLibrary();
 
     const int prog = pendingIncomingProgram.load();
     if (prog >= 0)
@@ -614,6 +709,7 @@ void DrumstationProcessor::setStateInformation (const void* data, int sizeInByte
         }
     }
 
+    shownProgram = juce::roundToInt (apvts.getRawParameterValue (ParamIDs::program)->load());
     openPortsFromState();
     // Total recall: the project's sound goes to the DrumStation when the project opens.
     if ((bool) s.getProperty (StateIDs::recallOnLoad, true))

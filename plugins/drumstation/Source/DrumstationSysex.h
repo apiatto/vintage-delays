@@ -172,6 +172,34 @@ inline bool decodeSingle (const uint8_t* m, size_t size, Body& out)
     return true;
 }
 
+// Decodes an all-programs message into the user programs 25-39 (index 0 = program 25).
+// The utility bytes after the 15 programs are not part of a program and are not returned.
+inline constexpr int numUserPrograms = 15;
+inline constexpr int firstUserProgram = 25;
+inline constexpr int allMessageSize = headerSize + 1 + (numUserPrograms * programBytes + 8) * 2 + 1;   // 4104
+
+inline bool decodeAll (const uint8_t* m, size_t size, std::array<Body, numUserPrograms>& out)
+{
+    if (size != (size_t) allMessageSize || std::memcmp (m, header, headerSize) != 0
+        || m[headerSize] != typeAll || m[size - 1] != 0xf7)
+        return false;
+    const uint8_t* n = m + headerSize + 1;
+    const Body base = defaultBody();
+    for (int p = 0; p < numUserPrograms; ++p)
+    {
+        Body b = base;
+        for (int i = 0; i < programBytes; ++i)
+        {
+            const uint8_t hi = n[(p * programBytes + i) * 2], lo = n[(p * programBytes + i) * 2 + 1];
+            if ((hi | lo) > 0x0f)
+                return false;
+            b[(size_t) i] = (uint8_t) ((hi << 4) | lo);
+        }
+        out[(size_t) p] = b;
+    }
+    return true;
+}
+
 inline std::vector<uint8_t> encodeSingle (const Body& b)
 {
     std::vector<uint8_t> m (header, header + headerSize);

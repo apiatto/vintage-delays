@@ -159,6 +159,37 @@ int main()
     check (again.size() == rev.getSize() && std::memcmp (again.data(), rev.getData(), again.size()) == 0,
            "dump re-encodes identically");
 
+    // Program library: the dump above came while program 25 was selected, so choosing program 3
+    // (unknown) and then 25 again brings its sound back without sending anything but the program change.
+    sent.clear();
+    setParam (proc, ParamIDs::program, 3);
+    for (int i = 0; i < 5; ++i)
+        proc.runSenderTick();
+    check (proc.lastProgramMissing.load() == 3, "unknown program reported");
+    setParam (proc, DrumstationProcessor::paramId (sd808, ds::ctlTune), 10);
+    juce::Thread::sleep (160);
+    for (int i = 0; i < 50; ++i)
+        proc.runSenderTick();
+    sent.clear();
+    setParam (proc, ParamIDs::program, 25);
+    proc.runSenderTick();
+    proc.applyIncomingForTest();
+    juce::Thread::sleep (160);
+    for (int i = 0; i < 50; ++i)
+        proc.runSenderTick();
+    check (proc.lastProgramMissing.load() < 0 && value (sd808, ds::ctlTune) == 98,
+           "program 25 from the library: 808 snare tune back to 98");
+    check (sent.size() == 1 && sent[0].isProgramChange(), "library recall sends only the program change");
+
+    // All-programs dump: user programs 25-39 go into the library.
+    juce::MemoryBlock all;
+    juce::File (DRUMSTATION_TEST_DUMPS).getChildFile ("all-programs.syx").loadFileAsData (all);
+    proc.receiveForTest (juce::MidiMessage (all.getData(), (int) all.getSize()));
+    bool userKnown = true;
+    for (int p = 25; p < 40; ++p)
+        userKnown = userKnown && proc.hasProgramInLibrary (p);
+    check (userKnown, "all-programs dump fills programs 25-39");
+
     std::printf ("%s\n", failures == 0 ? "all passed" : "FAILED");
     return failures == 0 ? 0 : 1;
 }

@@ -94,6 +94,13 @@ public:
     // The editor's sound as a single-program dump message (F0 ... F7).
     juce::MemoryBlock currentDumpMessage();
     std::atomic<int> dumpsApplied { 0 };     // single-program dumps read from the unit or a file
+
+    // Program library: the DrumStation cannot be asked for a program, so the editor remembers every
+    // program it has seen in a dump (single dump: the current program; all-programs dump: 25-39) and
+    // moves the knobs to it when that program is chosen. Shared by every instance (it is the unit's memory).
+    bool hasProgramInLibrary (int program) const;
+    int programsInLibrary() const;
+    std::atomic<int> lastProgramMissing { -1 };   // program chosen that the library does not know
     std::atomic<int> dumpsSent { 0 };
 
     // SysEx received from the DrumStation since the last save, for SAVE DUMP .SYX.
@@ -123,6 +130,10 @@ private:
     void applyDump (const ds::sysex::Body&);       // any thread
     ds::sysex::Body currentBody();                 // stored dump with the current parameter values
     void storeBodyInState();
+    void storeInLibrary (int program, const ds::sysex::Body&);   // any thread
+    void loadFromLibrary (int program);                          // any thread
+    void loadLibrary();
+    void saveLibrary();                                          // message thread
     void rememberPortsAsDefault();
 
     struct Slot
@@ -145,7 +156,11 @@ private:
     std::atomic<bool> dumpRequested { false }, bodyChanged { false };
     double nextDumpAtMs = 0.0;
 
-    juce::SpinLock bodyLock;
+    juce::SpinLock bodyLock, libraryLock;
+    std::array<ds::sysex::Body, ds::numPrograms> library {};
+    std::array<bool, ds::numPrograms> inLibrary {};
+    std::atomic<bool> libraryChanged { false };
+    std::atomic<int> shownProgram { -1 };    // program whose sound the editor shows
     ds::sysex::Body body = ds::sysex::defaultBody();
 
     std::atomic<bool> sendAllRequested { false }, resyncRequested { false };

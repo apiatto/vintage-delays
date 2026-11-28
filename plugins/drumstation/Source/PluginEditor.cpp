@@ -830,15 +830,17 @@ void DrumstationPanel::paint (juce::Graphics& g)
         label (txBox, "TX CH", 44.0f);
 
         juce::String status = proc.isOutputOpen() ? "Output open" : "No MIDI output selected";
-        if (loadStatus.isNotEmpty())
+        const int missing = proc.lastProgramMissing.load();
+        if (missing >= 0)
+            status << "  |  Prog " << juce::String (missing).paddedLeft ('0', 2)
+                   << " unknown: MODE > SAVE, SS, + to learn it";
+        else if (loadStatus.isNotEmpty())
             status << "  |  " << loadStatus;
-        else if (proc.dumpsApplied.load() > 0)
-            status << "  |  Patch read from the unit";
         else
-            status << "  |  To read the unit: MODE > SAVE, SS, +";
+            status << "  |  Library: " << proc.programsInLibrary() << "/" << ds::numPrograms << " programs";
         g.setColour (proc.isOutputOpen() ? juce::Colour (0xff9a9a9a) : red);
         g.setFont (juce::FontOptions (10.5f));
-        g.drawText (status, R (1560.0f, (float) panelHeight, 380.0f, (float) stripHeight), juce::Justification::centredRight);
+        g.drawText (status, R (1592.0f, (float) panelHeight, 380.0f, (float) stripHeight), juce::Justification::centredRight);
     }
 }
 
