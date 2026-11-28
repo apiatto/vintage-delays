@@ -370,6 +370,12 @@ void DrumstationProcessor::handleIncomingMidiMessage (juce::MidiInput*, const ju
 {
     if (m.isSysEx())
     {
+        // Universal SysEx (7E non-real-time, 7F real-time) is never a DrumStation dump: hosts send
+        // tuning and similar messages, and a MIDI THRU loop would bring them back here.
+        const auto* body = m.getSysExData();
+        if (m.getSysExDataSize() > 0 && (body[0] == 0x7e || body[0] == 0x7f))
+            return;
+
         // Dump decoding: phase 2, once the format is known. Keep the raw bytes (F0 ... F7).
         const juce::ScopedLock sl (sysexLock);
         sysexLog.append (m.getRawData(), (size_t) m.getRawDataSize());

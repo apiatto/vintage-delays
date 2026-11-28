@@ -108,6 +108,11 @@ int main()
     proc.receiveForTest (juce::MidiMessage::createSysExMessage (dump + 1, 5));
     check (proc.sysexReceived.load() == 1 && proc.takeReceivedSysex().getSize() == sizeof (dump), "sysex kept with F0/F7");
 
+    // Universal SysEx from the host (e.g. Logic's tuning messages) is ignored.
+    const juce::uint8 tuning[] = { 0x7f, 0x00, 0x04, 0x03, 0x00, 0x40 };
+    proc.receiveForTest (juce::MidiMessage::createSysExMessage (tuning, sizeof (tuning)));
+    check (proc.sysexReceived.load() == 0, "universal sysex (host tuning) ignored");
+
     std::printf ("%s\n", failures == 0 ? "all passed" : "FAILED");
     return failures == 0 ? 0 : 1;
 }
