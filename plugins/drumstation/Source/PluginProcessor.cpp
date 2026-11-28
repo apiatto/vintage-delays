@@ -492,8 +492,8 @@ void DrumstationProcessor::handleIncomingMidiMessage (juce::MidiInput*, const ju
     {
         // Universal SysEx (7E non-real-time, 7F real-time) is never a DrumStation dump: hosts send
         // tuning and similar messages, and a MIDI THRU loop would bring them back here.
-        const auto* body = m.getSysExData();
-        if (m.getSysExDataSize() > 0 && (body[0] == 0x7e || body[0] == 0x7f))
+        const auto* sysexBody = m.getSysExData();
+        if (m.getSysExDataSize() > 0 && (sysexBody[0] == 0x7e || sysexBody[0] == 0x7f))
             return;
 
         {
