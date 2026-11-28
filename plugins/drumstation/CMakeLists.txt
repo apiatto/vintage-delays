@@ -66,3 +66,12 @@ if(VDC_BUILD_DOC_TOOLS)
         juce::juce_audio_utils
         juce::juce_recommended_config_flags)
 endif()
+
+# Dump probe: sends a known controller pattern to the unit and saves the single dump started from
+# the panel, for decoding the SysEx format.
+juce_add_console_app(drumstation_probe PRODUCT_NAME "drumstation_probe")
+target_sources(drumstation_probe PRIVATE tools/probe.cpp)
+target_compile_definitions(drumstation_probe PRIVATE ${DRUMSTATION_DEFINITIONS})
+target_link_libraries(drumstation_probe PRIVATE
+    juce::juce_audio_devices
+    juce::juce_recommended_config_flags)
