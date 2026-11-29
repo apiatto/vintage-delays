@@ -96,6 +96,10 @@ public:
 
     juce::AudioProcessorValueTreeState apvts;
     // Envelope (1 or 2) whose knob the unit last sent, so the panel can follow the unit's ENVELOPE switch; 0 = none.
+    // After a program change the unit plays its stored program, which the plugin does not know until the unit
+    // sends a dump: until then a dump from the plugin would overwrite that program's oscillator, LFO and filter
+    // settings with stale values, so dumps are held back.
+    std::atomic<bool> unitProgramUnknown { false };
     std::atomic<int> lastIncomingEnvelope { 0 };
     std::atomic<bool> midiInActivity { false }, midiOutActivity { false };
 

@@ -160,6 +160,52 @@ int main()
                    && getParam (proc, "atEgBias") == 3 && getParam (proc, "bthEgBias") == 3
                    && getParam (proc, "bthPitch") == 0 && getParam (proc, "lfoClock") == 0,
                "capture-67: AF 6, bF 3, AE 3, bE 3, bP 0, LF off");
+
+        // Moving OSC2 RANGE from the plugin sends a dump that differs from the unit's only in that field.
+        sent.clear();
+        juce::Thread::sleep (150);   // dumps are spaced at least 100 ms
+        setParam (proc, "osc2Range", 3);
+        for (int i = 0; i < 100; ++i)
+            proc.runSenderTick();
+        bs::sysex::Body before, after;
+        bs::sysex::decodeSingle ((const uint8_t*) file.getData(), file.getSize(), before);
+        bool gotDump = false;
+        int ccs = 0;
+        for (auto& m : sent)
+        {
+            if (m.isSysEx() && bs::sysex::decodeSingle (m.getRawData(), (size_t) m.getRawDataSize(), after))
+                gotDump = true;
+            if (m.isController())
+                ++ccs;
+        }
+        int diffs = 0;
+        for (size_t i = 0; i < before.size(); ++i)
+            diffs += before[i] != after[i] ? 1 : 0;
+        check (gotDump && ccs == 0 && diffs == 1 && after[32] == ((before[32] & ~0x60) | 0x60),
+               "OSC2 range from the plugin: dump changes only the range bits, no CC");
+        setParam (proc, "osc2Range", 1);
+        for (int i = 0; i < 100; ++i)
+            proc.runSenderTick();
+
+        // After a program change on the unit the plugin does not know the new sound: no dump until the unit sends one.
+        proc.receiveForTest (juce::MidiMessage::programChange (proc.getTxChannel(), 12));
+        proc.applyIncomingForTest();
+        juce::Thread::sleep (450);
+        for (int i = 0; i < 20; ++i)
+            proc.runSenderTick();
+        sent.clear();
+        setParam (proc, "osc2Range", 0);
+        for (int i = 0; i < 100; ++i)
+            proc.runSenderTick();
+        bool dumped = false;
+        for (auto& m : sent) dumped = dumped || m.isSysEx();
+        check (proc.unitProgramUnknown.load() && ! dumped, "after a program change on the unit, dumps wait for the unit's sound");
+        proc.receiveForTest (juce::MidiMessage (file.getData(), (int) file.getSize()));
+        proc.applyIncomingForTest();
+        check (! proc.unitProgramUnknown.load(), "the unit's dump clears the wait");
+        for (int i = 0; i < 100; ++i)
+            proc.runSenderTick();
+        sent.clear();
         proc.takeReceivedSysex();
     }
 

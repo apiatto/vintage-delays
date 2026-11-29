@@ -319,6 +319,7 @@ void BassstationProcessor::applyDump (const bs::sysex::Body& b)
         pendingIncomingLocated[(size_t) i] = v;
     }
     bodyChanged = true;
+    unitProgramUnknown = false;
     ++dumpsApplied;
 }
 
@@ -465,6 +466,7 @@ void BassstationProcessor::hiResTimerCallback()
 
     if (sendAllRequested.exchange (false))
     {
+        unitProgramUnknown = false;   // the plugin imposes its whole sound
         lastProgramSent = -1;
         for (auto& v : lastSent)
             v = -1;
@@ -491,6 +493,8 @@ void BassstationProcessor::hiResTimerCallback()
     const int program = juce::roundToInt (apvts.getRawParameterValue (ParamIDs::program)->load());
     if (program != lastProgramSent.load() && pendingIncomingProgram.load() < 0)
     {
+        if (! dumpRequested.load())
+            unitProgramUnknown = true;   // a plain program change: the unit now plays its stored program
         send (juce::MidiMessage::programChange (rx, program));
         lastProgramSent = program;
         holdOffUntilMs = now + programHoldOffMs;
@@ -504,6 +508,8 @@ void BassstationProcessor::hiResTimerCallback()
     for (size_t i = 0; i < located.size() && ! locatedChanged; ++i)
         locatedChanged = locatedCc[i] < 0 && pendingIncomingLocated[i].load() == noPending
                       && juce::roundToInt (located[i].value->load()) != lastDumped[i].load();
+    if (locatedChanged && ! dumpRequested.load() && unitProgramUnknown.load())
+        locatedChanged = false;   // held until the unit's dump arrives (see unitProgramUnknown)
     if ((locatedChanged || dumpRequested.load()) && now >= nextDumpAtMs)
     {
         dumpRequested = false;
@@ -573,6 +579,7 @@ void BassstationProcessor::handleIncomingMidiMessage (juce::MidiInput*, const ju
     }
     else if (m.isProgramChange() && m.getProgramChangeNumber() < bs::numPrograms)
     {
+        unitProgramUnknown = true;
         lastProgramSent = m.getProgramChangeNumber();
         pendingIncomingProgram = m.getProgramChangeNumber();
         midiInActivity = true;
