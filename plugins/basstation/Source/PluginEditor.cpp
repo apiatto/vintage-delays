@@ -14,6 +14,16 @@ const juce::Colour segOff (0xff3a0906);
 const juce::Colour setupText (0xffd8d8d8);
 const juce::Colour accent (0xffd8d8d8);
 
+juce::String transportText (const char* paramId, int cc)
+{
+    if (cc >= 0)
+        return " (CC " + juce::String (cc) + ")";
+    for (const auto& l : bs::sysex::locations)
+        if (juce::String (l.id) == paramId)
+            return " (no controller: sent as a SysEx program dump)";
+    return " (not decoded in the dump yet: saved in the project only)";
+}
+
 constexpr float knobY = 50.0f, knobSize = 62.0f;
 constexpr float stripY = 84.0f, stripH = 12.0f;
 constexpr float switchY = 120.0f, switchH = 18.0f;
@@ -326,7 +336,7 @@ BassstationPanel::BassstationPanel (BassstationProcessor& p) : proc (p)
     };
     refreshPortLists();
 
-    for (auto* b : { &programsButton, &sendButton, &recallButton, &saveDumpButton })
+    for (auto* b : { &programsButton, &sendButton, &recallButton, &loadButton, &saveDumpButton })
     {
         addAndMakeVisible (*b);
         b->getProperties().set ("setup", true);
@@ -336,7 +346,7 @@ BassstationPanel::BassstationPanel (BassstationProcessor& p) : proc (p)
     programsButton.onClick = [this] { showProgramList(); };
 
     sendButton.setButtonText ("SEND TO UNIT");
-    sendButton.setTooltip ("Sends program change, volume and the filter and envelope controllers to the BassStation");
+    sendButton.setTooltip ("Sends program change, the whole sound as a SysEx dump (keep WRITE on PROTECT) and every controller");
     sendButton.onClick = [this] { proc.requestSendAll(); };
 
     recallButton.setButtonText ("RECALL ON LOAD");
@@ -345,8 +355,28 @@ BassstationPanel::BassstationPanel (BassstationProcessor& p) : proc (p)
     recallButton.setTooltip ("When the project opens, send the stored sound to the BassStation (total recall)");
     recallButton.onClick = [this] { proc.apvts.state.setProperty (StateIDs::recallOnLoad, recallButton.getToggleState(), nullptr); };
 
+    loadButton.setButtonText ("LOAD .SYX");
+    loadButton.setTooltip ("Loads a single-program dump (.syx) into the editor and sends it to the BassStation's edit buffer");
+    loadButton.onClick = [this]
+    {
+        fileChooser = std::make_unique<juce::FileChooser> ("Load BassStation dump",
+            juce::File::getSpecialLocation (juce::File::userDocumentsDirectory), "*.syx");
+        fileChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                                  [this] (const juce::FileChooser& fc)
+                                  {
+                                      const auto file = fc.getResult();
+                                      juce::MemoryBlock data;
+                                      if (file == juce::File() || ! file.loadFileAsData (data))
+                                          return;
+                                      status = proc.loadDumpFile (data) ? "Loaded " + file.getFileName()
+                                                                        : "No single-program dump in " + file.getFileName();
+                                      repaint();
+                                  });
+    };
+
     saveDumpButton.setButtonText ("SAVE DUMP .SYX");
-    saveDumpButton.setTooltip ("Saves the dumps received from the BassStation (MODE > SAVE, Sr or Ar, +) to a .syx file");
+    saveDumpButton.setTooltip ("Saves the dumps received from the BassStation (MODE > SAVE, Sr or Ar, +) to a .syx file; "
+                               "with none received, saves the editor's sound as a single-program dump");
     saveDumpButton.onClick = [this]
     {
         fileChooser = std::make_unique<juce::FileChooser> ("Save BassStation dump",
@@ -358,13 +388,9 @@ BassstationPanel::BassstationPanel (BassstationProcessor& p) : proc (p)
                                       const auto file = fc.getResult();
                                       if (file == juce::File())
                                           return;
-                                      const auto data = proc.takeReceivedSysex();
+                                      auto data = proc.takeReceivedSysex();
                                       if (data.isEmpty())
-                                      {
-                                          status = "No dump received yet: on the unit MODE > SAVE, Sr or Ar, +";
-                                          repaint();
-                                          return;
-                                      }
+                                          data = proc.currentDumpMessage();
                                       file.replaceWithData (data.getData(), data.getSize());
                                       status = "Saved " + file.getFileName();
                                       repaint();
@@ -418,9 +444,7 @@ void BassstationPanel::bindKnob (Knob& k, const char* paramId)
         return;
     const auto& p = bs::params[index];
     k.slider.setDoubleClickReturnValue (true, (double) p.defaultValue);
-    k.slider.setTooltip (juce::String (p.name)
-                         + (p.cc >= 0 ? " (CC " + juce::String (p.cc) + ")"
-                                      : juce::String (" (no controller: saved in the project, sent by SysEx once the dump is decoded)")));
+    k.slider.setTooltip (juce::String (p.name) + transportText (paramId, p.cc));
 }
 
 void BassstationPanel::bindSwitch (Switch& s, const char* paramId)
@@ -439,7 +463,7 @@ void BassstationPanel::bindSwitch (Switch& s, const char* paramId)
         attachment->setValueAsCompleteGesture (param->convertFrom0to1 ((float) pos / (float) (sw->getNumPositions() - 1)));
     };
     s.attachment->sendInitialUpdate();
-    sw->setTooltip (param->getName (64) + " (no controller: saved in the project, sent by SysEx once the dump is decoded)");
+    sw->setTooltip (param->getName (64) + transportText (paramId, -1));
 }
 
 void BassstationPanel::rebindShared()
@@ -826,11 +850,12 @@ void BassstationPanel::paint (juce::Graphics& g)
 
     juce::String info = status;
     if (info.isEmpty())
-        info = proc.sysexReceived.load() > 0 ? juce::String (proc.sysexReceived.load()) + " dump(s) received: SAVE DUMP .SYX to keep them"
-                                             : "Filter and envelopes: CC. Other controls: stored, SysEx sending comes next";
+        info = proc.dumpsApplied.load() > 0 ? "Sound read from the unit (" + juce::String (proc.dumpsApplied.load()) + " dump"
+                                                   + (proc.dumpsApplied.load() > 1 ? "s" : "") + ")"
+                                            : "Read the unit's sound: MODE > SAVE, Sr, +   (keep WRITE on PROTECT)";
     g.setColour (setupText);
     g.setFont (juce::FontOptions (10.5f));
-    g.drawText (info, juce::Rectangle<float> (1560.0f, sy, 380.0f, (float) stripHeight), juce::Justification::centredRight);
+    g.drawText (info, juce::Rectangle<float> (1610.0f, sy, 330.0f, (float) stripHeight), juce::Justification::centredRight);
 }
 
 void BassstationPanel::resized()
@@ -860,7 +885,8 @@ void BassstationPanel::resized()
     programsButton.setBounds (930, sy, 110, h);
     sendButton.setBounds (1050, sy, 130, h);
     recallButton.setBounds (1190, sy, 150, h);
-    saveDumpButton.setBounds (1350, sy, 150, h);
+    loadButton.setBounds (1350, sy, 100, h);
+    saveDumpButton.setBounds (1460, sy, 140, h);
 }
 
 //==============================================================================

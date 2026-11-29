@@ -2,6 +2,7 @@
 // Run it in CI or the cloud, not on the studio Mac: the processor opens the saved ports and settings.
 #include "../Source/PluginProcessor.h"
 #include <cstdio>
+#include <cstring>
 #include <set>
 #include <vector>
 
@@ -61,11 +62,20 @@ int main()
            "filter frequency -> CC 105 on the receive channel");
     sent.clear();
 
-    // A parameter without a controller sends nothing (until the dump format is decoded).
+    // A parameter without a controller sends the whole program as one dump.
     setParam (proc, "lfoSpeed", 10);
     setParam (proc, "osc2Range", 2);
     proc.runSenderTick();
-    check (sent.empty(), "SysEx-only parameters send nothing yet");
+    {
+        bs::sysex::Body b;
+        const bool ok = sent.size() == 1 && sent[0].isSysEx()
+                     && bs::sysex::decodeSingle (sent[0].getRawData(), (size_t) sent[0].getRawDataSize(), b);
+        check (ok && b[7] == 20 && ((b[32] >> 5) & 3) == 2 && b[9] == 60,
+               "LFO speed + OSC2 range -> one 76-byte dump with speed, range and the filter frequency");
+    }
+    sent.clear();
+    proc.runSenderTick();
+    check (sent.empty(), "no second dump without changes");
 
     // The unit's own knob moves the parameter without echo.
     proc.receiveForTest (juce::MidiMessage::controllerEvent (tx, 116, 20));
@@ -100,8 +110,39 @@ int main()
     for (const auto& m : sent)
         if (m.isController())
             sentCcs.insert (m.getControllerNumber());
-    check (programFirst && sentCcs == ccs, "SEND TO UNIT: program change, then all 14 controllers");
+    bool hasDump = false;
+    for (const auto& m : sent)
+        hasDump = hasDump || m.isSysEx();
+    check (programFirst && sentCcs == ccs && hasDump, "SEND TO UNIT: program change, program dump and all 14 controllers");
     sent.clear();
+
+    // Dump format: a captured dump decodes and encodes back to the same bytes.
+    {
+        juce::MemoryBlock file;
+        juce::File (BASSSTATION_TEST_DUMPS).getChildFile ("capture-01.syx").loadFileAsData (file);
+        bs::sysex::Body b;
+        const bool ok = bs::sysex::decodeSingle ((const uint8_t*) file.getData(), file.getSize(), b);
+        const auto again = bs::sysex::encodeSingle (b);
+        check (ok && again.size() == file.getSize() && std::memcmp (again.data(), file.getData(), again.size()) == 0,
+               "captured dump decodes and re-encodes byte for byte");
+
+        // From the unit: every parameter follows, nothing is echoed.
+        sent.clear();
+        proc.receiveForTest (juce::MidiMessage (file.getData(), (int) file.getSize()));
+        proc.applyIncomingForTest();
+        for (int i = 0; i < 50; ++i)
+            proc.runSenderTick();
+        check (getParam (proc, "lfoSpeed") == 0x9E / 2 && getParam (proc, "filterRes") == 0x50 / 2
+                   && getParam (proc, "trigger") == 2 && getParam (proc, "lfoShape") == 1,
+               "dump from the unit sets speed, resonance, triggering (multi), LFO shape (tri)");
+        check (sent.empty(), "dump from the unit is not echoed");
+
+        // Round trip through the parameters keeps the undecoded bytes.
+        const auto out = proc.currentDumpMessage();
+        check (out.getSize() == file.getSize() && std::memcmp (out.getData(), file.getData(), out.getSize()) == 0,
+               "editor dump after reading = unit dump, byte for byte");
+        proc.takeReceivedSysex();
+    }
 
     // SysEx from the unit is kept for SAVE DUMP; universal SysEx is not.
     const juce::uint8 dump[] = { 0xf0, 0x00, 0x20, 0x29, 0x01, 0x03, 0x22, 0x00, 0x03, 0xf7 };

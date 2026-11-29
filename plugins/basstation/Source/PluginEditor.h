@@ -108,7 +108,7 @@ private:
     juce::TextButton auditionButton, modeButton;
 
     juce::ComboBox outBox, inBox, rxBox, txBox;
-    juce::TextButton programsButton, sendButton, recallButton, saveDumpButton;
+    juce::TextButton programsButton, sendButton, recallButton, loadButton, saveDumpButton;
     std::unique_ptr<juce::AlertWindow> renameWindow;
     std::unique_ptr<juce::FileChooser> fileChooser;
     juce::StringArray outIds, inIds;

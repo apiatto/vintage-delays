@@ -49,7 +49,8 @@ target_link_libraries(BassstationEditor
 juce_add_console_app(basstation_midi_test PRODUCT_NAME "basstation_midi_test")
 target_sources(basstation_midi_test PRIVATE tests/midi_test.cpp ${BASSSTATION_SOURCES})
 target_compile_definitions(basstation_midi_test PRIVATE ${BASSSTATION_DEFINITIONS}
-    JucePlugin_Name="BassStation Editor")
+    JucePlugin_Name="BassStation Editor"
+    BASSSTATION_TEST_DUMPS="${CMAKE_CURRENT_SOURCE_DIR}/tests/dumps")
 target_link_libraries(basstation_midi_test PRIVATE
     juce::juce_audio_utils
     juce::juce_recommended_config_flags)

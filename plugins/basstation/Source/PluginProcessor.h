@@ -4,6 +4,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <array>
 #include "BassstationMap.h"
+#include "BassstationSysex.h"
 
 namespace ParamIDs
 {
@@ -22,6 +23,7 @@ inline constexpr const char* txChannel    = "txChannel";    // channel the BassS
 inline constexpr const char* recallOnLoad = "recallOnLoad";
 inline constexpr const char* envSelect    = "envSelect";    // ENVELOPE switch: 0 = 1, 1 = 2, 2 = 1&2
 inline constexpr const char* oscSelect    = "oscSelect";    // OSCILLATOR switch of the mod/sync section: 0 = 1, 1 = 2
+inline constexpr const char* dumpBody     = "dumpBody";     // last program dump (hex): keeps the bytes not decoded yet
 } // namespace StateIDs
 
 // Hardware editor for the Novation BassStation Rack, built like the Drumstation Editor: an instrument
@@ -29,7 +31,9 @@ inline constexpr const char* oscSelect    = "oscSelect";    // OSCILLATOR switch
 // project remembers the whole sound. Filter and envelope knobs go to the unit as controllers (CC 105-118)
 // and the unit's own knobs move them back without echo. The other parameters (oscillators, LFO, mixer,
 // portamento, keypad functions) have no controller: they will be sent as a single-program SysEx dump into
-// the unit's edit buffer once the dump format is decoded; until then they are only stored.
+// the unit's edit buffer: when one changes, the whole program goes out as a single-program SysEx dump
+// (with WRITE on PROTECT the unit only loads it into its edit buffer). A dump sent from the unit's panel
+// (MODE > SAVE, Sr, +) sets every parameter.
 // Notes played on the host track go to the BassStation on its receive channel.
 class BassstationProcessor : public juce::AudioProcessor,
                              private juce::Timer,
@@ -79,6 +83,12 @@ public:
     void requestSendAll();                 // program change, then volume and every controller
     void requestAudition();                // a short C2 on the receive channel
 
+    // Applies the first single-program dump found in a .syx file and sends it to the unit.
+    bool loadDumpFile (const juce::MemoryBlock&);
+    // The editor's sound as a single-program dump message (F0 ... F7).
+    juce::MemoryBlock currentDumpMessage();
+    std::atomic<int> dumpsApplied { 0 }, dumpsSent { 0 };
+
     // SysEx received from the BassStation since the last save, for SAVE DUMP .SYX.
     std::atomic<int> sysexReceived { 0 };
     juce::MemoryBlock takeReceivedSysex();
@@ -102,6 +112,9 @@ private:
     void markAllSent();
     void openPortsFromState();
     void rememberPortsAsDefault();
+    void applyDump (const bs::sysex::Body&);       // any thread
+    bs::sysex::Body currentBody();
+    void storeBodyInState();
 
     struct Slot
     {
@@ -113,11 +126,21 @@ private:
     std::array<std::atomic<int>, 128> lastSent, pendingIncoming;
     std::atomic<int> lastProgramSent { -1 }, pendingIncomingProgram { -1 };
 
+    // Parameters stored in the program dump, by location; the ones without a controller trigger a dump.
+    std::array<Slot, bs::sysex::numLocations> located {};
+    std::array<int, bs::sysex::numLocations> locatedCc {};
+    std::array<std::atomic<int>, bs::sysex::numLocations> lastDumped, pendingIncomingLocated;
+    std::atomic<bool> dumpRequested { false }, bodyChanged { false };
+    bool resendControllers = false;   // SEND TO UNIT: controllers follow the dump (sender thread only)
+    double nextDumpAtMs = 0.0;
+    juce::SpinLock bodyLock;
+    bs::sysex::Body body = bs::sysex::defaultBody();
+
     std::atomic<bool> sendAllRequested { false }, resyncRequested { false }, auditionRequested { false };
     int auditionNoteOn = -1;
     double auditionOffAtMs = 0.0, holdOffUntilMs = 0.0;
 
-    std::atomic<int> rxChannelCached { bs::defaultChannel }, txChannelCached { bs::defaultChannel };
+    std::atomic<int> rxChannelCached { bs::defaultChannel }, txChannelCached { bs::defaultTxChannel };
 
     juce::CriticalSection sysexLock;
     juce::MemoryBlock sysexLog;

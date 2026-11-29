@@ -3,13 +3,14 @@
 // Novation BassStation Rack (1995): parameters, MIDI controllers and factory programs,
 // from the original manual (MIDI Implementation Chart v1.0, pages 5-10 and 18-21).
 // Only the filter and the two envelopes have controllers (CC 105-118); every other sound parameter
-// lives only in the program dump, whose SysEx format is not documented and still has to be decoded.
+// lives only in the program dump (format in BassstationSysex.h, decoded from captured dumps).
 
 namespace bs
 {
 inline constexpr int numPrograms = 100;
 inline constexpr int numFactoryPrograms = 40;   // 00-39 in ROM, 40-99 user (RAM)
 inline constexpr int defaultChannel = 2;        // Ale's unit receives on channel 2
+inline constexpr int defaultTxChannel = 1;      // ...and its knobs transmit on channel 1
 inline constexpr int ccVolume = 7;
 
 enum class Kind { unipolar, bipolar, choice, number };

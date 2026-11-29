@@ -8,6 +8,8 @@ constexpr int maxMessagesPerTick = 3;           // ~750 messages/s, below what a
 constexpr double programHoldOffMs = 150.0;      // let the unit load the program first
 constexpr double auditionMs = 400.0;
 constexpr int auditionNote = 36;                // C2
+constexpr int noPending = -1000;                // pendingIncomingLocated: nothing waiting (values can be negative)
+constexpr double dumpIntervalMs = 100.0;        // a 76-byte dump takes about 25 ms on a DIN cable
 
 juce::String twoDigits (int v) { return juce::String (v).paddedLeft ('0', 2); }
 
@@ -34,6 +36,8 @@ BassstationProcessor::BassstationProcessor()
 {
     for (auto& p : pendingIncoming)
         p.store (-1);
+    for (auto& p : pendingIncomingLocated)
+        p.store (noPending);
 
     for (const auto& p : bs::params)
         if (p.cc >= 0)
@@ -41,6 +45,14 @@ BassstationProcessor::BassstationProcessor()
             jassert (byController[(size_t) p.cc].param == nullptr);
             byController[(size_t) p.cc] = { apvts.getRawParameterValue (p.id), apvts.getParameter (p.id) };
         }
+
+    for (int i = 0; i < bs::sysex::numLocations; ++i)
+    {
+        const auto& l = bs::sysex::locations[i];
+        located[(size_t) i] = { apvts.getRawParameterValue (l.id), apvts.getParameter (l.id) };
+        jassert (located[(size_t) i].param != nullptr);
+        locatedCc[(size_t) i] = bs::params[bs::findParam (l.id)].cc;
+    }
 
     juce::PropertiesFile::Options options;
     options.applicationName = "BassStation Editor";
@@ -56,7 +68,7 @@ BassstationProcessor::BassstationProcessor()
     s.setProperty (StateIDs::inPort, settings->getValue (StateIDs::inPort), nullptr);
     s.setProperty (StateIDs::inPortName, settings->getValue (StateIDs::inPortName), nullptr);
     s.setProperty (StateIDs::rxChannel, settings->getIntValue (StateIDs::rxChannel, bs::defaultChannel), nullptr);
-    s.setProperty (StateIDs::txChannel, settings->getIntValue (StateIDs::txChannel, bs::defaultChannel), nullptr);
+    s.setProperty (StateIDs::txChannel, settings->getIntValue (StateIDs::txChannel, bs::defaultTxChannel), nullptr);
     s.setProperty (StateIDs::recallOnLoad, true, nullptr);
     s.setProperty (StateIDs::envSelect, 0, nullptr);
     s.setProperty (StateIDs::oscSelect, 0, nullptr);
@@ -240,7 +252,89 @@ void BassstationProcessor::markAllSent()
 {
     for (size_t cc = 0; cc < 128; ++cc)
         lastSent[cc] = byController[cc].value != nullptr ? juce::roundToInt (byController[cc].value->load()) : -1;
+    for (size_t i = 0; i < located.size(); ++i)
+        lastDumped[i] = juce::roundToInt (located[i].value->load());
     lastProgramSent = juce::roundToInt (apvts.getRawParameterValue (ParamIDs::program)->load());
+}
+
+//==============================================================================
+// Program dumps
+
+// Raw parameter value: the index for choice parameters, the value for int parameters.
+static int paramValue (std::atomic<float>* raw) { return juce::roundToInt (raw->load()); }
+
+bs::sysex::Body BassstationProcessor::currentBody()
+{
+    bs::sysex::Body b;
+    {
+        const juce::SpinLock::ScopedLockType lock (bodyLock);
+        b = body;
+    }
+    // Write only what differs, so the unit's full 8-bit values survive a round trip.
+    for (int i = 0; i < bs::sysex::numLocations; ++i)
+    {
+        const auto& l = bs::sysex::locations[i];
+        const int v = paramValue (located[(size_t) i].value);
+        if (bs::sysex::getValue (b, l) != v)
+            bs::sysex::setValue (b, l, v);
+    }
+    return b;
+}
+
+void BassstationProcessor::applyDump (const bs::sysex::Body& b)
+{
+    {
+        const juce::SpinLock::ScopedLockType lock (bodyLock);
+        body = b;
+    }
+    // The parameters take the dump's values on the message thread; until then the sender holds
+    // them back, so nothing goes back to the unit.
+    for (int i = 0; i < bs::sysex::numLocations; ++i)
+    {
+        const int v = bs::sysex::getValue (b, bs::sysex::locations[i]);
+        if (const int cc = locatedCc[(size_t) i]; cc >= 0)
+        {
+            lastSent[(size_t) cc] = v;
+            pendingIncoming[(size_t) cc] = v;
+        }
+        lastDumped[(size_t) i] = v;
+        pendingIncomingLocated[(size_t) i] = v;
+    }
+    bodyChanged = true;
+    ++dumpsApplied;
+}
+
+bool BassstationProcessor::loadDumpFile (const juce::MemoryBlock& data)
+{
+    const auto* bytes = static_cast<const uint8_t*> (data.getData());
+    const size_t size = data.getSize();
+    for (size_t i = 0; i + bs::sysex::singleMessageSize <= size; ++i)
+    {
+        bs::sysex::Body b;
+        if (bytes[i] == 0xf0 && bs::sysex::decodeSingle (bytes + i, bs::sysex::singleMessageSize, b))
+        {
+            applyDump (b);
+            dumpRequested = true;
+            return true;
+        }
+    }
+    return false;
+}
+
+juce::MemoryBlock BassstationProcessor::currentDumpMessage()
+{
+    const auto m = bs::sysex::encodeSingle (currentBody());
+    return juce::MemoryBlock (m.data(), m.size());
+}
+
+void BassstationProcessor::storeBodyInState()
+{
+    bs::sysex::Body b;
+    {
+        const juce::SpinLock::ScopedLockType lock (bodyLock);
+        b = body;
+    }
+    apvts.state.setProperty (StateIDs::dumpBody, juce::String::toHexString (b.data(), (int) b.size(), 0), nullptr);
 }
 
 void BassstationProcessor::processBlock (juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi)
@@ -275,6 +369,8 @@ void BassstationProcessor::hiResTimerCallback()
         lastProgramSent = -1;
         for (auto& v : lastSent)
             v = -1;
+        dumpRequested = true;
+        resendControllers = true;
     }
 
     if (auditionRequested.exchange (false))
@@ -304,6 +400,29 @@ void BassstationProcessor::hiResTimerCallback()
     if (now < holdOffUntilMs)
         return;
 
+    // Parameters without a controller: the whole program goes to the edit buffer as one dump.
+    bool locatedChanged = false;
+    for (size_t i = 0; i < located.size() && ! locatedChanged; ++i)
+        locatedChanged = locatedCc[i] < 0 && pendingIncomingLocated[i].load() == noPending
+                      && juce::roundToInt (located[i].value->load()) != lastDumped[i].load();
+    if ((locatedChanged || dumpRequested.load()) && now >= nextDumpAtMs)
+    {
+        dumpRequested = false;
+        const auto m = bs::sysex::encodeSingle (currentBody());
+        send (juce::MidiMessage (m.data(), (int) m.size()));
+        ++dumpsSent;
+        for (size_t i = 0; i < located.size(); ++i)
+        {
+            const int v = juce::roundToInt (located[i].value->load());
+            lastDumped[i] = v;
+            if (locatedCc[i] >= 0 && ! resendControllers)
+                lastSent[(size_t) locatedCc[i]] = v;   // the dump carries the controllers too
+        }
+        resendControllers = false;
+        nextDumpAtMs = now + dumpIntervalMs;
+        return;
+    }
+
     int budget = maxMessagesPerTick;
     for (size_t cc = 0; cc < 128 && budget > 0; ++cc)
     {
@@ -327,10 +446,15 @@ void BassstationProcessor::handleIncomingMidiMessage (juce::MidiInput*, const ju
         const auto* data = m.getSysExData();
         if (m.getSysExDataSize() > 0 && (data[0] == 0x7e || data[0] == 0x7f))
             return;
-        const juce::ScopedLock sl (sysexLock);
-        sysexLog.append (m.getRawData(), (size_t) m.getRawDataSize());
-        ++sysexReceived;
+        {
+            const juce::ScopedLock sl (sysexLock);
+            sysexLog.append (m.getRawData(), (size_t) m.getRawDataSize());
+            ++sysexReceived;
+        }
         midiInActivity = true;
+        bs::sysex::Body b;
+        if (bs::sysex::decodeSingle (m.getRawData(), (size_t) m.getRawDataSize(), b))
+            applyDump (b);
         return;
     }
     if (m.getChannel() != txChannelCached.load())
@@ -380,6 +504,22 @@ void BassstationProcessor::timerCallback()
         pendingIncoming[cc] = -1;
     }
 
+    for (size_t i = 0; i < located.size(); ++i)
+    {
+        const int v = pendingIncomingLocated[i].load();
+        if (v == noPending)
+            continue;
+        if (auto* p = located[i].param)
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (p->convertTo0to1 ((float) v));
+            p->endChangeGesture();
+        }
+        pendingIncomingLocated[i] = noPending;
+    }
+    if (bodyChanged.exchange (false))
+        storeBodyInState();
+
     const int prog = pendingIncomingProgram.load();
     if (prog >= 0)
     {
@@ -409,7 +549,17 @@ void BassstationProcessor::setStateInformation (const void* data, int sizeInByte
     apvts.replaceState (juce::ValueTree::fromXml (*xml));
     const auto& s = apvts.state;
     rxChannelCached = juce::jlimit (1, 16, (int) s.getProperty (StateIDs::rxChannel, bs::defaultChannel));
-    txChannelCached = juce::jlimit (1, 16, (int) s.getProperty (StateIDs::txChannel, bs::defaultChannel));
+    txChannelCached = juce::jlimit (1, 16, (int) s.getProperty (StateIDs::txChannel, bs::defaultTxChannel));
+
+    {
+        juce::MemoryBlock hex;
+        hex.loadFromHexString (s.getProperty (StateIDs::dumpBody).toString());
+        if (hex.getSize() == (size_t) bs::sysex::bodyBytes)
+        {
+            const juce::SpinLock::ScopedLockType lock (bodyLock);
+            std::memcpy (body.data(), hex.getData(), body.size());
+        }
+    }
 
     openPortsFromState();
     if ((bool) s.getProperty (StateIDs::recallOnLoad, true))
