@@ -110,6 +110,7 @@ private:
     void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage&) override;
     void send (const juce::MidiMessage&);
     void markAllSent();
+    static bool isHostedByValidator();
     void openPortsFromState();
     void rememberPortsAsDefault();
     void applyDump (const bs::sysex::Body&);       // any thread

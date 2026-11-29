@@ -183,8 +183,21 @@ void BassstationProcessor::setInputPort (const juce::String& identifier)
 bool BassstationProcessor::isOutputOpen() const { return midiOut != nullptr || testSink != nullptr; }
 bool BassstationProcessor::isInputOpen() const { return midiIn != nullptr; }
 
+// Plug-in validators (auval, pluginval) load the plug-in and move every parameter.
+// With the hardware ports open, that would send CCs, program changes and dumps
+// to the unit, so under a validator the plug-in never opens a port.
+bool BassstationProcessor::isHostedByValidator()
+{
+    const auto host = juce::File::getSpecialLocation (juce::File::hostApplicationPath)
+                          .getFileName().toLowerCase();
+    return host.contains ("auval") || host.contains ("pluginval");
+}
+
 void BassstationProcessor::openPortsFromState()
 {
+    if (isHostedByValidator())
+        return;
+
     const auto& s = apvts.state;
     const auto out = findDevice (juce::MidiOutput::getAvailableDevices(),
                                  s.getProperty (StateIDs::outPort).toString(), s.getProperty (StateIDs::outPortName).toString());
@@ -202,6 +215,8 @@ void BassstationProcessor::openPortsFromState()
 
 void BassstationProcessor::rememberPortsAsDefault()
 {
+    if (isHostedByValidator())
+        return;
     auto* settings = appProperties.getUserSettings();
     for (auto* key : { StateIDs::outPort, StateIDs::outPortName, StateIDs::inPort, StateIDs::inPortName,
                        StateIDs::rxChannel, StateIDs::txChannel })
