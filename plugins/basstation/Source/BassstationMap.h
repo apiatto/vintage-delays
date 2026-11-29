@@ -79,8 +79,7 @@ inline constexpr Param params[] = {
     { "bthFilter",    "Breath Filter Mod",      -1, -7,  7,   0, Kind::number,   nullptr },
     { "atEgBias",     "Aftertouch EG Bias",     -1, 0,  15,   0, Kind::number,   nullptr },
     { "bthEgBias",    "Breath EG Bias",         -1, 0,  15,   0, Kind::number,   nullptr },
-    { "lfoClock",     "MIDI/LFO Clock Rate",    -1, 0,  15,   0, Kind::choice,
-      "Off|2|3|4|6|8|9|12|16|18|24|32|36|48|72|96" },
+    { "lfoClock",     "MIDI/LFO Clock Rate",    -1, 0,  96,   0, Kind::number,   nullptr },   // 0 = Off
 };
 
 inline constexpr int numParams = (int) (sizeof (params) / sizeof (params[0]));

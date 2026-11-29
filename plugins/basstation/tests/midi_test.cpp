@@ -144,6 +144,25 @@ int main()
         proc.takeReceivedSysex();
     }
 
+    // capture-67 (29/11): switches and utility values read off the unit's panel.
+    {
+        juce::MemoryBlock file;
+        juce::File (BASSSTATION_TEST_DUMPS).getChildFile ("capture-67.syx").loadFileAsData (file);
+        proc.receiveForTest (juce::MidiMessage (file.getData(), (int) file.getSize()));
+        proc.applyIncomingForTest();
+        for (int i = 0; i < 50; ++i)
+            proc.runSenderTick();
+        check (getParam (proc, "osc1Wave") == 0 && getParam (proc, "osc2Wave") == 1
+                   && getParam (proc, "filterModSrc") == 1 && getParam (proc, "filterSlope") == 0
+                   && getParam (proc, "lfoShape") == 0,
+               "capture-67: OSC1 saw, OSC2 pulse, filter mod Env 2, 12 dB, LFO random");
+        check (getParam (proc, "atFilter") == 6 && getParam (proc, "bthFilter") == 3
+                   && getParam (proc, "atEgBias") == 3 && getParam (proc, "bthEgBias") == 3
+                   && getParam (proc, "bthPitch") == 0 && getParam (proc, "lfoClock") == 0,
+               "capture-67: AF 6, bF 3, AE 3, bE 3, bP 0, LF off");
+        proc.takeReceivedSysex();
+    }
+
     // SysEx from the unit is kept for SAVE DUMP; universal SysEx is not.
     const juce::uint8 dump[] = { 0xf0, 0x00, 0x20, 0x29, 0x01, 0x03, 0x22, 0x00, 0x03, 0xf7 };
     const juce::uint8 universal[] = { 0xf0, 0x7e, 0x7f, 0x06, 0x01, 0xf7 };

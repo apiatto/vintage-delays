@@ -66,7 +66,9 @@ struct Location
     const int* codes = nullptr;   // Field::bits: code stored for each choice index (nullptr = index itself)
 };
 
-inline constexpr int triggerCodes[3] = { 2, 1, 0 };   // Autoglide 10, Single 01, Multi 00
+// Code tables always have 4 entries so getValue can scan them safely.
+inline constexpr int triggerCodes[4] = { 2, 1, 0, 3 };   // Autoglide 10, Single 01, Multi 00
+inline constexpr int waveCodes[4]    = { 1, 0, 2, 3 };   // Saw 1, Pulse 0 (capture-67, 29/11)
 
 inline constexpr Location locations[] = {
     { "portamento",   0, Field::byte7bit },
@@ -97,12 +99,17 @@ inline constexpr Location locations[] = {
     { "wheelPitch",  26, Field::nibble, 0, 4 },
     { "wheelFilter", 26, Field::nibble, 4, 4 },
     { "atPitch",     27, Field::nibbleSigned, 4, 4 },
-    { "bthPitch",    28, Field::nibbleSigned, 4, 4 },
+    { "bthPitch",    27, Field::nibbleSigned, 0, 4 },
+    { "atFilter",    28, Field::nibbleSigned, 4, 4 },   // capture-61: AF 3 -> 6
+    { "bthFilter",   28, Field::nibbleSigned, 0, 4 },   // capture-62: bF 0 -> 3
+    { "atEgBias",    29, Field::nibble, 4, 4 },         // capture-63: AE 0 -> 3
+    { "bthEgBias",   29, Field::nibble, 0, 4 },         // capture-64: bE 0 -> 3
     { "bendRange",   30, Field::whole },
+    { "lfoClock",    31, Field::whole },                // capture-66: LF 04 = 0x04, Off = 0
     // P32: switches
-    { "osc1Wave",    32, Field::bits, 7, 1 },
+    { "osc1Wave",    32, Field::bits, 7, 1, waveCodes },
     { "osc2Range",   32, Field::bits, 5, 2 },
-    { "osc2Wave",    32, Field::bits, 4, 1 },
+    { "osc2Wave",    32, Field::bits, 4, 1, waveCodes },
     { "filterModSrc",32, Field::bits, 3, 1 },
     { "filterSlope", 32, Field::bits, 2, 1 },
     { "lfoShape",    32, Field::bits, 0, 2 },
