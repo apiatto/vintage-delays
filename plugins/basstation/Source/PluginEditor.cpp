@@ -668,6 +668,19 @@ void BassstationPanel::renameProgram (int program)
 void BassstationPanel::timerCallback()
 {
     if (proc.midiInActivity.exchange (false)) inLedHold = 3;
+
+    // A knob turned on the unit edits the envelope its ENVELOPE switch selects: show that one
+    // (in 1&2 the panel already edits both).
+    if (const int env = proc.lastIncomingEnvelope.exchange (0); env != 0)
+    {
+        const int sel = (int) proc.apvts.state.getProperty (StateIDs::envSelect, 0);
+        if (sel != 2 && sel != env - 1)
+        {
+            proc.apvts.state.setProperty (StateIDs::envSelect, env - 1, nullptr);
+            envSwitch.setPosition (env - 1, false);
+            rebindShared();
+        }
+    }
     if (proc.midiOutActivity.exchange (false)) outLedHold = 3;
     if (inLedHold > 0) --inLedHold;
     if (outLedHold > 0) --outLedHold;

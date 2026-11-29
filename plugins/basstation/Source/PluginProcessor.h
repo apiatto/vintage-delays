@@ -94,6 +94,8 @@ public:
     juce::MemoryBlock takeReceivedSysex();
 
     juce::AudioProcessorValueTreeState apvts;
+    // Envelope (1 or 2) whose knob the unit last sent, so the panel can follow the unit's ENVELOPE switch; 0 = none.
+    std::atomic<int> lastIncomingEnvelope { 0 };
     std::atomic<bool> midiInActivity { false }, midiOutActivity { false };
 
     // For tests.

@@ -483,6 +483,8 @@ void BassstationProcessor::handleIncomingMidiMessage (juce::MidiInput*, const ju
             lastSent[(size_t) cc] = m.getControllerValue();
             pendingIncoming[(size_t) cc] = m.getControllerValue();
             midiInActivity = true;
+            if (cc >= 108 && cc <= 112) lastIncomingEnvelope = 1;
+            if (cc >= 114 && cc <= 118) lastIncomingEnvelope = 2;
         }
     }
     else if (m.isProgramChange() && m.getProgramChangeNumber() < bs::numPrograms)
