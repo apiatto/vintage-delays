@@ -400,6 +400,7 @@ void BassstationProcessor::sendClock (const juce::AudioPlayHead::PositionInfo& p
     constexpr double tick = 1.0 / 24.0;
     const double start = *ppq;
     const double end = start + (double) numSamples / getSampleRate() * (*bpm / 60.0);
+    const double now = juce::Time::getMillisecondCounterHiRes();
 
     // Start from the top, or continue from the song position; also after a jump (loop, locate).
     if (! clockWasPlaying || start < nextTickPpq - 2.0 * tick || start > nextTickPpq + 2.0 * tick)
@@ -415,13 +416,29 @@ void BassstationProcessor::sendClock (const juce::AudioPlayHead::PositionInfo& p
             send (juce::MidiMessage::midiContinue());
         }
         clockWasPlaying = true;
+        anchorPpq = start;
+        anchorMs = now;
+        anchorBpm = *bpm;
+    }
+    else if (! juce::approximatelyEqual (anchorBpm, *bpm))
+    {
+        // Tempo change: keep the timeline continuous from this block's start.
+        anchorMs += (start - anchorPpq) * 60000.0 / anchorBpm;
+        anchorPpq = start;
+        anchorBpm = *bpm;
     }
 
-    // Ticks that fall in this block, queued at their sample position; MidiOutput's thread sends them on time.
-    const double samplesPerPpq = getSampleRate() * 60.0 / *bpm;
+    // Ticks are timed on a steady timeline (anchor + musical distance), not on when the host happens to
+    // call us: hosts that render ahead (Logic's non-live tracks) call in bursts, and the ticks still go out
+    // evenly spaced. MidiOutput's thread holds them until their time.
+    const double msPerPpq = 60000.0 / *bpm;
     clockBlock.clear();
     for (; nextTickPpq < end; nextTickPpq += tick)
-        clockBlock.addEvent (juce::MidiMessage::midiClock(), juce::jmax (0, (int) ((nextTickPpq - start) * samplesPerPpq)));
+    {
+        const double atMs = anchorMs + (nextTickPpq - anchorPpq) * msPerPpq;
+        clockBlock.addEvent (juce::MidiMessage::midiClock(),
+                             juce::jmax (0, (int) ((atMs - now) * 0.001 * getSampleRate())));
+    }
     if (clockBlock.isEmpty())
         return;
 
@@ -432,7 +449,7 @@ void BassstationProcessor::sendClock (const juce::AudioPlayHead::PositionInfo& p
             testSink (meta.getMessage());
     }
     else if (midiOut != nullptr)
-        midiOut->sendBlockOfMessages (clockBlock, juce::Time::getMillisecondCounterHiRes(), getSampleRate());
+        midiOut->sendBlockOfMessages (clockBlock, now, getSampleRate());
 }
 
 void BassstationProcessor::hiResTimerCallback()

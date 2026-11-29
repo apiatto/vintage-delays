@@ -114,7 +114,7 @@ private:
     // MIDI clock from the host transport: 24 ticks per quarter note, Start/Continue/Stop.
     void sendClock (const juce::AudioPlayHead::PositionInfo&, int numSamples);
     bool clockWasPlaying = false;
-    double nextTickPpq = 0.0;
+    double nextTickPpq = 0.0, anchorPpq = 0.0, anchorMs = 0.0, anchorBpm = 120.0;
     juce::MidiBuffer clockBlock;
     void send (const juce::MidiMessage&);
     void markAllSent();
