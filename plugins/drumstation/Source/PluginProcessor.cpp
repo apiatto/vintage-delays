@@ -219,8 +219,20 @@ void DrumstationProcessor::setInputPort (const juce::String& identifier)
 bool DrumstationProcessor::isOutputOpen() const { return midiOut != nullptr || testSink != nullptr; }
 bool DrumstationProcessor::isInputOpen() const { return midiIn != nullptr; }
 
+// Plug-in validators (auval, pluginval) load the plug-in and move every parameter.
+// With the hardware ports open, that would send controllers, program changes and dumps
+// to the unit, so under a validator the plug-in never opens a port.
+bool DrumstationProcessor::isHostedByValidator()
+{
+    const auto host = juce::File::getSpecialLocation (juce::File::hostApplicationPath).getFileName().toLowerCase();
+    return host.contains ("auval") || host.contains ("pluginval");
+}
+
 void DrumstationProcessor::openPortsFromState()
 {
+    if (isHostedByValidator())
+        return;
+
     const auto& s = apvts.state;
     const auto out = findDevice (juce::MidiOutput::getAvailableDevices(),
                                  s.getProperty (StateIDs::outPort).toString(), s.getProperty (StateIDs::outPortName).toString());
@@ -239,6 +251,8 @@ void DrumstationProcessor::openPortsFromState()
 
 void DrumstationProcessor::rememberPortsAsDefault()
 {
+    if (isHostedByValidator())
+        return;
     auto* settings = appProperties.getUserSettings();
     for (auto* key : { StateIDs::outPort, StateIDs::outPortName, StateIDs::inPort, StateIDs::inPortName,
                        StateIDs::rxChannel, StateIDs::txChannel })
@@ -429,6 +443,8 @@ void DrumstationProcessor::loadLibrary()
 
 void DrumstationProcessor::saveLibrary()
 {
+    if (isHostedByValidator())
+        return;
     auto* settings = appProperties.getUserSettings();
     settings->reload();   // another instance may have added programs
     for (int p = 0; p < ds::numPrograms; ++p)
@@ -744,7 +760,7 @@ const juce::String DrumstationProcessor::getProgramName (int program)
 
 void DrumstationProcessor::changeProgramName (int program, const juce::String& name)
 {
-    if (program < ds::numFactoryPrograms || program >= ds::numPrograms)
+    if (program < ds::numFactoryPrograms || program >= ds::numPrograms || isHostedByValidator())
         return;
     auto* settings = appProperties.getUserSettings();
     settings->setValue ("name" + juce::String (program).paddedLeft ('0', 2), name.trim().substring (0, 24));

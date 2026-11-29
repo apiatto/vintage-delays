@@ -128,6 +128,7 @@ private:
     void send (const juce::MidiMessage&);
     void markAllSent();
     void openPortsFromState();
+    static bool isHostedByValidator();
     void applyDump (const ds::sysex::Body&);       // any thread
     ds::sysex::Body currentBody();                 // stored dump with the current parameter values
     void storeBodyInState();
