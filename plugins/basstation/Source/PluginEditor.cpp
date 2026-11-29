@@ -12,7 +12,9 @@ const juce::Colour ledRed (0xffff2a1a);
 const juce::Colour segOn (0xffff2a12);
 const juce::Colour segOff (0xff3a0906);
 const juce::Colour setupText (0xffd8d8d8);
-const juce::Colour accent (0xffd8d8d8);
+const juce::Colour accent (0xff3c9be0);       // section titles, blue as on the unit
+const juce::Colour capBlue (0xff6aaecb);      // light blue knob caps
+const juce::Colour extYellow (0xffe0b030);   // EXT. legend on the MIX knob
 
 juce::String transportText (const char* paramId, int cc)
 {
@@ -81,28 +83,50 @@ void PanelLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w,
     const float capR = outer * 0.58f;
     const float alpha = slider.isEnabled() ? 1.0f : 0.3f;
 
-    // Tick scale printed around the knob.
-    g.setColour (juce::Colours::white.withAlpha (0.85f * alpha));
+    // Tick scale printed around the knob. The MIX knob has the hardware's scale:
+    // a yellow EXT. arc from the start up to OSC1 (4/10 of the travel), then OSC1, 1&2, OSC2.
+    const bool mixScale = (bool) slider.getProperties()["mixScale"];
+    const auto white = juce::Colours::white.withAlpha (0.85f * alpha);
+    const auto yellow = extYellow.withAlpha (alpha);
     for (int i = 0; i <= 10; ++i)
     {
         const float a = startAngle + (float) i / 10.0f * (endAngle - startAngle);
-        const float len = (i == 0 || i == 5 || i == 10) ? 0.2f : 0.12f;
+        const bool major = mixScale ? (i == 0 || i == 4 || i == 6 || i == 10) : (i == 0 || i == 5 || i == 10);
+        const float len = major ? 0.2f : 0.12f;
+        g.setColour (mixScale && i < 4 ? yellow : white);
         g.drawLine ({ c.getPointOnCircumference (outer * (0.95f - len), a), c.getPointOnCircumference (outer * 0.95f, a) },
-                    i % 5 == 0 ? 1.6f : 1.1f);
+                    major ? 1.6f : 1.1f);
+    }
+    if (mixScale)
+    {
+        juce::Path arc;
+        arc.addCentredArc (c.x, c.y, outer * 0.74f, outer * 0.74f, 0.0f,
+                           startAngle, startAngle + 0.4f * (endAngle - startAngle), true);
+        g.setColour (yellow);
+        g.strokePath (arc, juce::PathStrokeType (2.0f));
     }
 
-    // Black knurled cap with a white pointer.
+    // Black ribbed skirt, flat light-blue cap, cream pointer from the centre to the edge.
+    const float skirtR = capR;
+    const float blueR = skirtR * 0.78f;
     g.setColour (juce::Colours::black.withAlpha (0.7f * alpha));
-    g.fillEllipse (c.x - capR + 1.0f, c.y - capR + 2.0f, capR * 2.0f, capR * 2.0f);
-    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff3a3a3a).withAlpha (alpha), c.x - capR * 0.5f, c.y - capR,
-                                             juce::Colour (0xff0c0c0c).withAlpha (alpha), c.x + capR * 0.5f, c.y + capR, false));
-    g.fillEllipse (c.x - capR, c.y - capR, capR * 2.0f, capR * 2.0f);
-    g.setColour (juce::Colour (0xff555555).withAlpha (alpha));
-    g.drawEllipse (c.x - capR, c.y - capR, capR * 2.0f, capR * 2.0f, 1.0f);
+    g.fillEllipse (c.x - skirtR + 1.0f, c.y - skirtR + 2.0f, skirtR * 2.0f, skirtR * 2.0f);
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff2a2a2a).withAlpha (alpha), c.x - skirtR * 0.5f, c.y - skirtR,
+                                             juce::Colour (0xff050505).withAlpha (alpha), c.x + skirtR * 0.5f, c.y + skirtR, false));
+    g.fillEllipse (c.x - skirtR, c.y - skirtR, skirtR * 2.0f, skirtR * 2.0f);
+    g.setColour (juce::Colour (0xff3a3a3a).withAlpha (alpha));
+    for (int i = 0; i < 36; ++i)
+    {
+        const float a = (float) i * juce::MathConstants<float>::twoPi / 36.0f;
+        g.drawLine ({ c.getPointOnCircumference (blueR + 1.0f, a), c.getPointOnCircumference (skirtR - 0.5f, a) }, 0.8f);
+    }
+    g.setGradientFill (juce::ColourGradient (capBlue.brighter (0.15f).withAlpha (alpha), c.x - blueR * 0.6f, c.y - blueR,
+                                             capBlue.darker (0.25f).withAlpha (alpha), c.x + blueR * 0.6f, c.y + blueR, false));
+    g.fillEllipse (c.x - blueR, c.y - blueR, blueR * 2.0f, blueR * 2.0f);
 
     const float angle = startAngle + pos * (endAngle - startAngle);
-    g.setColour (juce::Colours::white.withAlpha (alpha));
-    g.drawLine ({ c.getPointOnCircumference (capR * 0.25f, angle), c.getPointOnCircumference (capR * 0.95f, angle) }, 2.8f);
+    g.setColour (juce::Colour (0xfff4f0e0).withAlpha (alpha));
+    g.drawLine ({ c.getPointOnCircumference (blueR * 0.15f, angle), c.getPointOnCircumference (blueR * 0.97f, angle) }, 2.6f);
 }
 
 void PanelLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& b, const juce::Colour&, bool highlighted, bool down)
@@ -213,8 +237,9 @@ BassstationPanel::BassstationPanel (BassstationProcessor& p) : proc (p)
     {
         auto& mix = addKnob ("MIX", centreOf (3, 0, 1));
         bindKnob (mix, "mix");
-        mix.scaleLeft = "OSC1";
-        mix.scaleRight = "OSC2";
+        mix.scaleLeft = {};
+        mix.scaleRight = {};
+        mix.slider.getProperties().set ("mixScale", true);
     }
     bindSwitch (addSwitch ("WAVEFORM", { "SAW", "PULSE" }, { 871.0f, switchY }, 40.0f), "osc1Wave");
     {
@@ -747,6 +772,22 @@ void BassstationPanel::paint (juce::Graphics& g)
             g.setFont (juce::FontOptions (8.0f));
             g.drawText (k->scaleLeft, juce::Rectangle<float> (k->centre.x - sw * 0.5f, stripY - 12.0f, 24.0f, 10.0f), juce::Justification::left);
             g.drawText (k->scaleRight, juce::Rectangle<float> (k->centre.x + sw * 0.5f - 24.0f, stripY - 12.0f, 24.0f, 10.0f), juce::Justification::right);
+
+            // MIX legends at their tick positions, as on the unit.
+            if ((bool) k->slider.getProperties()["mixScale"])
+            {
+                const juce::Point<float> kc (k->centre.x, k->centre.y - 4.0f);
+                const float r = knobSize * 0.5f + 9.0f;
+                auto legend = [&] (float pos, const juce::String& text, juce::Colour colour)
+                {
+                    const float a = juce::degreesToRadians (-135.0f + pos * 270.0f);
+                    drawLabel (g, kc.getPointOnCircumference (r, a), text, 7.0f, colour, 30.0f);
+                };
+                legend (0.0f, "EXT.", extYellow);
+                legend (0.4f, "OSC1", juce::Colours::white.withAlpha (0.85f));
+                legend (0.6f, "1&2", juce::Colours::white.withAlpha (0.85f));
+                legend (1.0f, "OSC2", juce::Colours::white.withAlpha (0.85f));
+            }
         }
 
     auto switchLabels = [&] (juce::Point<float> c, float width, const juce::StringArray& names, const juce::String& label)
