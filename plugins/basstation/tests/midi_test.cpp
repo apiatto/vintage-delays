@@ -163,6 +163,58 @@ int main()
         proc.takeReceivedSysex();
     }
 
+    // MIDI clock from the host transport (LFO sync).
+    {
+        struct FakePlayHead : juce::AudioPlayHead
+        {
+            double ppq = 0.0; bool playing = true;
+            juce::Optional<PositionInfo> getPosition() const override
+            {
+                PositionInfo p;
+                p.setBpm (120.0);
+                p.setPpqPosition (ppq);
+                p.setIsPlaying (playing);
+                return p;
+            }
+        } head;
+        proc.setPlayHead (&head);
+        proc.setRateAndBufferSizeDetails (48000.0, 480);
+        proc.prepareToPlay (48000.0, 480);
+        juce::AudioBuffer<float> audio (2, 480);
+        juce::MidiBuffer midi;
+
+        proc.apvts.state.setProperty (StateIDs::clockOut, false, nullptr);
+        sent.clear();
+        proc.processBlock (audio, midi);
+        check (sent.empty(), "no clock while MIDI CLOCK OUT is off");
+
+        proc.apvts.state.setProperty (StateIDs::clockOut, true, nullptr);
+        sent.clear();
+        for (int b = 0; b < 100; ++b)   // one second at 120 bpm = 2 quarters = 48 ticks
+        {
+            proc.processBlock (audio, midi);
+            head.ppq += 480.0 / 48000.0 * 2.0;
+        }
+        int ticks = 0;
+        for (auto& m : sent) ticks += m.isMidiClock() ? 1 : 0;
+        check (! sent.empty() && sent.front().isMidiStart() && ticks == 48, "clock: Start, then 24 ticks per quarter");
+
+        head.playing = false;
+        sent.clear();
+        proc.processBlock (audio, midi);
+        check (sent.size() == 1 && sent.front().isMidiStop(), "clock: Stop when the host stops");
+
+        head.playing = true; head.ppq = 8.0;
+        sent.clear();
+        proc.processBlock (audio, midi);
+        check (sent.size() >= 2 && sent[0].isSongPositionPointer() && sent[0].getSongPositionPointerMidiBeat() == 32
+                   && sent[1].isMidiContinue(), "clock: playing from bar 3 sends song position and Continue");
+        proc.apvts.state.setProperty (StateIDs::clockOut, false, nullptr);
+        proc.processBlock (audio, midi);
+        proc.setPlayHead (nullptr);
+        sent.clear();
+    }
+
     // SysEx from the unit is kept for SAVE DUMP; universal SysEx is not.
     const juce::uint8 dump[] = { 0xf0, 0x00, 0x20, 0x29, 0x01, 0x03, 0x22, 0x00, 0x03, 0xf7 };
     const juce::uint8 universal[] = { 0xf0, 0x7e, 0x7f, 0x06, 0x01, 0xf7 };

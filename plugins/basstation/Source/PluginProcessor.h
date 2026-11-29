@@ -23,7 +23,8 @@ inline constexpr const char* txChannel    = "txChannel";    // channel the BassS
 inline constexpr const char* recallOnLoad = "recallOnLoad";
 inline constexpr const char* envSelect    = "envSelect";    // ENVELOPE switch: 0 = 1, 1 = 2, 2 = 1&2
 inline constexpr const char* oscSelect    = "oscSelect";    // OSCILLATOR switch of the mod/sync section: 0 = 1, 1 = 2
-inline constexpr const char* dumpBody     = "dumpBody";     // last program dump (hex): keeps the bytes not decoded yet
+inline constexpr const char* dumpBody     = "dumpBody";
+inline constexpr const char* clockOut     = "clockOut";     // send MIDI clock from the host tempo (LFO sync)     // last program dump (hex): keeps the bytes not decoded yet
 } // namespace StateIDs
 
 // Hardware editor for the Novation BassStation Rack, built like the Drumstation Editor: an instrument
@@ -44,7 +45,7 @@ public:
     BassstationProcessor();
     ~BassstationProcessor() override;
 
-    void prepareToPlay (double, int) override {}
+    void prepareToPlay (double, int) override { clockWasPlaying = false; clockBlock.ensureSize (256); }
     void releaseResources() override {}
     bool isBusesLayoutSupported (const BusesLayout&) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
@@ -110,6 +111,11 @@ private:
     void timerCallback() override;
     void hiResTimerCallback() override;
     void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage&) override;
+    // MIDI clock from the host transport: 24 ticks per quarter note, Start/Continue/Stop.
+    void sendClock (const juce::AudioPlayHead::PositionInfo&, int numSamples);
+    bool clockWasPlaying = false;
+    double nextTickPpq = 0.0;
+    juce::MidiBuffer clockBlock;
     void send (const juce::MidiMessage&);
     void markAllSent();
     static bool isHostedByValidator();

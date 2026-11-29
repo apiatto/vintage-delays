@@ -361,7 +361,7 @@ BassstationPanel::BassstationPanel (BassstationProcessor& p) : proc (p)
     };
     refreshPortLists();
 
-    for (auto* b : { &programsButton, &sendButton, &recallButton, &loadButton, &saveDumpButton })
+    for (auto* b : { &programsButton, &sendButton, &recallButton, &loadButton, &saveDumpButton, &clockButton })
     {
         addAndMakeVisible (*b);
         b->getProperties().set ("setup", true);
@@ -373,6 +373,13 @@ BassstationPanel::BassstationPanel (BassstationProcessor& p) : proc (p)
     sendButton.setButtonText ("SEND TO UNIT");
     sendButton.setTooltip ("Sends program change, the whole sound as a SysEx dump (keep WRITE on PROTECT) and every controller");
     sendButton.onClick = [this] { proc.requestSendAll(); };
+
+    clockButton.setButtonText ("MIDI CLOCK OUT");
+    clockButton.setClickingTogglesState (true);
+    clockButton.setToggleState ((bool) state.getProperty (StateIDs::clockOut, false), juce::dontSendNotification);
+    clockButton.setTooltip ("While the host plays, send MIDI clock at the project tempo (24 per quarter, Start/Stop) so the LFO "
+                            "can sync. Set the LFO clock rate with UTILITY key 7 (LF, ticks per LFO cycle: 24 = 1/4).");
+    clockButton.onClick = [this] { proc.apvts.state.setProperty (StateIDs::clockOut, clockButton.getToggleState(), nullptr); };
 
     recallButton.setButtonText ("RECALL ON LOAD");
     recallButton.setClickingTogglesState (true);
@@ -830,8 +837,8 @@ void BassstationPanel::paint (juce::Graphics& g)
     drawLabel (g, { 670.0f, switchY + 16.0f }, "SPEED", 7.0f);
 
     // Master section: write switch reminder (hardware only).
-    drawLabel (g, { 180.0f, 120.0f }, "WRITE: keep on PROTECT", 9.0f, juce::Colours::white.withAlpha (0.8f), 200.0f);
-    drawLabel (g, { 180.0f, 140.0f }, "an \"All\" dump overwrites anyway", 8.0f, juce::Colours::white.withAlpha (0.55f), 200.0f);
+    drawLabel (g, { 180.0f, 112.0f }, "WRITE: keep on PROTECT", 9.0f, juce::Colours::white.withAlpha (0.8f), 200.0f);
+    drawLabel (g, { 180.0f, 126.0f }, "an \"All\" dump overwrites anyway", 8.0f, juce::Colours::white.withAlpha (0.55f), 200.0f);
 
     // Keypad labels.
     for (int row = 0; row < 4; ++row)
@@ -948,6 +955,7 @@ void BassstationPanel::resized()
     programsButton.setBounds (930, sy, 110, h);
     sendButton.setBounds (1050, sy, 130, h);
     recallButton.setBounds (1190, sy, 150, h);
+    clockButton.setBounds (110, 140, 140, 20);
     loadButton.setBounds (1350, sy, 100, h);
     saveDumpButton.setBounds (1460, sy, 140, h);
 }

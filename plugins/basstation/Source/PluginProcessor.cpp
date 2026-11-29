@@ -143,7 +143,10 @@ void BassstationProcessor::setOutputPort (const juce::String& identifier)
     {
         port = juce::MidiOutput::openDevice (identifier);
         if (port != nullptr)
+        {
             name = port->getName();
+            port->startBackgroundThread();   // timed MIDI clock (sendBlockOfMessages)
+        }
     }
     {
         const juce::SpinLock::ScopedLockType lock (portLock);
@@ -366,6 +369,70 @@ void BassstationProcessor::processBlock (juce::AudioBuffer<float>& audio, juce::
         send (m);
     }
     midi.clear();
+
+    if ((bool) apvts.state.getProperty (StateIDs::clockOut, false) && isOutputOpen())
+    {
+        if (auto* ph = getPlayHead())
+            if (auto pos = ph->getPosition())
+                sendClock (*pos, audio.getNumSamples());
+    }
+    else if (clockWasPlaying)
+    {
+        send (juce::MidiMessage::midiStop());
+        clockWasPlaying = false;
+    }
+}
+
+void BassstationProcessor::sendClock (const juce::AudioPlayHead::PositionInfo& pos, int numSamples)
+{
+    const auto bpm = pos.getBpm();
+    const auto ppq = pos.getPpqPosition();
+    const bool playing = pos.getIsPlaying() && bpm.hasValue() && ppq.hasValue() && *bpm > 0.0;
+
+    if (! playing)
+    {
+        if (clockWasPlaying)
+            send (juce::MidiMessage::midiStop());
+        clockWasPlaying = false;
+        return;
+    }
+
+    constexpr double tick = 1.0 / 24.0;
+    const double start = *ppq;
+    const double end = start + (double) numSamples / getSampleRate() * (*bpm / 60.0);
+
+    // Start from the top, or continue from the song position; also after a jump (loop, locate).
+    if (! clockWasPlaying || start < nextTickPpq - 2.0 * tick || start > nextTickPpq + 2.0 * tick)
+    {
+        if (clockWasPlaying)
+            send (juce::MidiMessage::midiStop());
+        nextTickPpq = std::ceil (start / tick - 1.0e-6) * tick;
+        if (start < 1.0e-3)
+            send (juce::MidiMessage::midiStart());
+        else
+        {
+            send (juce::MidiMessage::songPositionPointer (juce::roundToInt (std::floor (start * 4.0))));
+            send (juce::MidiMessage::midiContinue());
+        }
+        clockWasPlaying = true;
+    }
+
+    // Ticks that fall in this block, queued at their sample position; MidiOutput's thread sends them on time.
+    const double samplesPerPpq = getSampleRate() * 60.0 / *bpm;
+    clockBlock.clear();
+    for (; nextTickPpq < end; nextTickPpq += tick)
+        clockBlock.addEvent (juce::MidiMessage::midiClock(), juce::jmax (0, (int) ((nextTickPpq - start) * samplesPerPpq)));
+    if (clockBlock.isEmpty())
+        return;
+
+    const juce::SpinLock::ScopedLockType lock (portLock);
+    if (testSink != nullptr)
+    {
+        for (const auto meta : clockBlock)
+            testSink (meta.getMessage());
+    }
+    else if (midiOut != nullptr)
+        midiOut->sendBlockOfMessages (clockBlock, juce::Time::getMillisecondCounterHiRes(), getSampleRate());
 }
 
 void BassstationProcessor::hiResTimerCallback()
