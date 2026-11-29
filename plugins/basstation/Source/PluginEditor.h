@@ -120,6 +120,7 @@ private:
     int utilityKey = 1;
     bool utilityAlt = false;
     int inLedHold = 0, outLedHold = 0;
+    double lfoPhase = 0.0, lastTickMs = 0.0;   // LFO SPEED LED
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BassstationPanel)
 };

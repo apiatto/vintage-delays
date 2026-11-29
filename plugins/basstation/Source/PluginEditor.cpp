@@ -669,6 +669,15 @@ void BassstationPanel::timerCallback()
 {
     if (proc.midiInActivity.exchange (false)) inLedHold = 3;
 
+    // LFO SPEED LED: blinks at an approximation of the unit's LFO rate (about 0.05 Hz to 35 Hz).
+    {
+        const double now = juce::Time::getMillisecondCounterHiRes();
+        const double dt = lastTickMs > 0.0 ? juce::jmin (0.2, (now - lastTickMs) * 0.001) : 0.0;
+        lastTickMs = now;
+        const double speed = proc.apvts.getRawParameterValue ("lfoSpeed")->load() / 127.0;
+        lfoPhase = std::fmod (lfoPhase + dt * 0.05 * std::pow (2.0, speed * 9.5), 1.0);
+    }
+
     // A knob turned on the unit edits the envelope its ENVELOPE switch selects: show that one
     // (in 1&2 the panel already edits both).
     if (const int env = proc.lastIncomingEnvelope.exchange (0); env != 0)
@@ -817,7 +826,7 @@ void BassstationPanel::paint (juce::Graphics& g)
     switchLabels ({ 1640.0f, switchY }, 54.0f, { "1", "2", "1&2" }, "ENVELOPE");
 
     // LFO speed LED.
-    drawLed (g, { 670.0f, switchY }, false);
+    drawLed (g, { 670.0f, switchY }, lfoPhase < 0.5);
     drawLabel (g, { 670.0f, switchY + 16.0f }, "SPEED", 7.0f);
 
     // Master section: write switch reminder (hardware only).
