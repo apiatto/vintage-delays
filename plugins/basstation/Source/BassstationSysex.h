@@ -108,7 +108,7 @@ inline constexpr Location locations[] = {
     { "lfoClock",    31, Field::whole },                // capture-66: LF 04 = 0x04, Off = 0
     // P32: switches
     { "osc1Wave",    32, Field::bits, 7, 1, waveCodes },
-    { "osc2Range",   32, Field::bits, 5, 2 },
+    { "osc2Range",   32, Field::bits, 5, 2 },       // 16' 00, 8' 01, 4' 10, 2' 11 (capture-76..79)
     { "osc2Wave",    32, Field::bits, 4, 1, waveCodes },
     { "filterModSrc",32, Field::bits, 3, 1 },
     { "filterSlope", 32, Field::bits, 2, 1 },
@@ -116,7 +116,7 @@ inline constexpr Location locations[] = {
     // P33: switches
     { "sync",        33, Field::bits, 6, 1 },
     { "trigger",     33, Field::bits, 4, 2, triggerCodes },
-    { "osc1PwmSrc",  33, Field::bits, 2, 2 },
+    { "osc1PwmSrc",  33, Field::bits, 2, 2 },       // Env 2 00, Man 01, LFO 10 (capture-70/71)
     { "osc2PwmSrc",  33, Field::bits, 0, 2 },
 };
 
