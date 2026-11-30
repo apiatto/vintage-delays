@@ -16,9 +16,9 @@ constexpr float kEndAngle = 500.0f * deg;   // 5 o'clock
 constexpr float woodW = 26.0f;
 constexpr float ventH = 18.0f;
 constexpr float deckY0 = 20.0f, deckY1 = 88.0f;
-constexpr float panelY0 = 90.0f, panelY1 = 272.0f;
+constexpr float panelY0 = 90.0f, panelY1 = 256.0f;
 constexpr float knobY = 180.0f;   // knob centres
-constexpr float knobR = 25.0f;    // knob radius
+constexpr float knobR = 22.0f;    // knob radius
 
 juce::Font font (float size, bool bold = false)
 {
@@ -234,7 +234,7 @@ void ReelNinePanel::resized()
     place (output, out.x0 + 52.0f);
     sourceKey.setBounds (juce::roundToInt (out.x0 + 112.0f), 160, 18, 30);
     tapeKey.setBounds (juce::roundToInt (out.x0 + 154.0f), 160, 18, 30);
-    clipLed = juce::Rectangle<float> (8.0f, 8.0f).withCentre ({ out.x0 + 142.0f, 212.0f });
+    clipLed = juce::Rectangle<float> (8.0f, 8.0f).withCentre ({ out.x0 + 142.0f, 208.0f });
 }
 
 void ReelNinePanel::drawScale (juce::Graphics& g, const Knob& k) const
@@ -245,11 +245,11 @@ void ReelNinePanel::drawScale (juce::Graphics& g, const Knob& k) const
         const float a = kStartAngle + (float) i / 20.0f * (kEndAngle - kStartAngle);
         const bool major = i % 2 == 0;
         g.setColour (print.withAlpha (major ? 0.9f : 0.6f));
-        g.drawLine ({ c.getPointOnCircumference (knobR + 4.0f, a), c.getPointOnCircumference (knobR + (major ? 13.0f : 10.0f), a) },
+        g.drawLine ({ c.getPointOnCircumference (knobR + 4.0f, a), c.getPointOnCircumference (knobR + (major ? 12.0f : 9.0f), a) },
                     major ? 1.1f : 0.8f);
         if (major)
         {
-            const auto t = c.getPointOnCircumference (knobR + 21.0f, a);
+            const auto t = c.getPointOnCircumference (knobR + 18.0f, a);
             g.setFont (font (8.0f));
             g.drawText (juce::String (i / 2), juce::Rectangle<float> (16.0f, 10.0f).withCentre (t), juce::Justification::centred);
         }
@@ -262,7 +262,7 @@ void ReelNinePanel::drawScale (juce::Graphics& g, const Knob& k) const
     g.setColour (printDim);
     g.setFont (juce::Font (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 9.5f, juce::Font::plain)));
     if (auto* param = proc.apvts.getParameter (k.paramId))
-        g.drawText (param->getCurrentValueAsText(), juce::Rectangle<float> (90.0f, 12.0f).withCentre ({ c.x, knobY + 48.0f }),
+        g.drawText (param->getCurrentValueAsText(), juce::Rectangle<float> (90.0f, 12.0f).withCentre ({ c.x, knobY + 44.0f }),
                     juce::Justification::centred);
 }
 
@@ -415,9 +415,9 @@ ReelNineEditor::ReelNineEditor (ReelNineProcessor& p)
     if (auto* c = getConstrainer())
     {
         c->setFixedAspectRatio (aspect);
-        c->setSizeLimits (700, (int) (700 / aspect), 2000, (int) (2000 / aspect));
+        c->setSizeLimits (770, (int) (770 / aspect), 2200, (int) (2200 / aspect));
     }
-    setSize (1000, (int) (1000 / aspect));
+    setSize (1100, (int) (1100 / aspect));
 }
 
 void ReelNineEditor::paint (juce::Graphics& g)

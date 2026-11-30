@@ -21,8 +21,8 @@ class ReelNinePanel : public juce::Component,
                       private juce::AudioProcessorValueTreeState::Listener
 {
 public:
-    static constexpr int designWidth = 1000;
-    static constexpr int designHeight = 282;
+    static constexpr int designWidth = 1100;
+    static constexpr int designHeight = 266;
 
     explicit ReelNinePanel (ReelNineProcessor&);
     ~ReelNinePanel() override;
