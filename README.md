@@ -107,3 +107,20 @@ cmake --build build --target slopebox_render
 ```
 
 Scrive `slopebox_<preset>.wav` nella cartella corrente, con le impostazioni tipiche del manuale.
+
+## Stepwork SW-16
+
+Step sequencer per drum machine, in `plugins/stepwork`. È un **MIDI FX** (AU `aumi`): in Logic va nello
+slot MIDI FX di una traccia instrumento (per esempio con il plug-in External Instrument verso la drum machine).
+Suona il pattern a tempo con Logic e, dal riquadro "Trascina in Logic", esporta il pattern come regione MIDI
+(1, 2, 4 o 8 battute) con drag & drop o salvandolo come `.mid`.
+
+- 16 passi, una riga per suono, tre livelli per passo (piano, medio, forte) e flam.
+- Kit: DMX con upgrade Electrongate (mappa di fabbrica Rev. 4: il livello sceglie la nota, es. Bass 1/2/3),
+  TR-707, DrumStation 808 e 909 (il livello diventa velocity). Le note di ogni riga si cambiano dal menu
+  sul nome della riga e restano salvate con il progetto.
+- Variazioni A, B e Fill; riproduzione A, B o A/B alternate con fill ogni 2, 4 o 8 giri.
+- 16 pattern per istanza, salvataggio e caricamento della libreria come file `.stepwork`.
+- Shuffle, accent (distanza tra le velocity), flam in ms, scala (1/8, 1/16, 1/16T, 1/32), lunghezza 1-16 passi.
+
+Il test `stepwork_engine_test` (ctest) verifica note per livello, swing, flam, cicli A/B/Fill ed esportazione.
