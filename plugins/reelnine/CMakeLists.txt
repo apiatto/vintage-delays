@@ -7,4 +7,5 @@ target_include_directories(reelnine_compare PRIVATE Source tests)
 if(NOT MSVC)
     target_compile_options(reelnine_compare PRIVATE -w)  # the original code is kept verbatim
 endif()
+target_compile_definitions(reelnine_compare PRIVATE _USE_MATH_DEFINES)  # M_PI on MSVC
 add_test(NAME reelnine_matches_airwindows COMMAND reelnine_compare)
