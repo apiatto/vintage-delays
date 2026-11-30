@@ -24,6 +24,7 @@ inline constexpr const char* recallOnLoad = "recallOnLoad";
 inline constexpr const char* envSelect    = "envSelect";    // ENVELOPE switch: 0 = 1, 1 = 2, 2 = 1&2
 inline constexpr const char* oscSelect    = "oscSelect";    // OSCILLATOR switch of the mod/sync section: 0 = 1, 1 = 2
 inline constexpr const char* dumpBody     = "dumpBody";
+inline constexpr const char* soundKnown   = "soundKnown";   // the saved sound came from the unit or was sent to it
 inline constexpr const char* clockOut     = "clockOut";     // send MIDI clock from the host tempo (LFO sync)     // last program dump (hex): keeps the bytes not decoded yet
 } // namespace StateIDs
 
@@ -98,8 +99,11 @@ public:
     // Envelope (1 or 2) whose knob the unit last sent, so the panel can follow the unit's ENVELOPE switch; 0 = none.
     // After a program change the unit plays its stored program, which the plugin does not know until the unit
     // sends a dump: until then a dump from the plugin would overwrite that program's oscillator, LFO and filter
-    // settings with stale values, so dumps are held back.
-    std::atomic<bool> unitProgramUnknown { false };
+    // settings with stale values, so dumps are held back. A new instance starts the same way: its default
+    // values are not the unit's sound.
+    std::atomic<bool> unitProgramUnknown { true };
+    // The plugin's sound is a real one (read from the unit or sent to it), so a project may recall it on load.
+    std::atomic<bool> soundKnown { false };
     std::atomic<int> lastIncomingEnvelope { 0 };
     std::atomic<bool> midiInActivity { false }, midiOutActivity { false };
 

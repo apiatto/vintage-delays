@@ -62,9 +62,20 @@ int main()
            "filter frequency -> CC 105 on the receive channel");
     sent.clear();
 
-    // A parameter without a controller sends the whole program as one dump.
+    // A new instance does not know the unit's sound: no dump until it does.
     setParam (proc, "lfoSpeed", 10);
     setParam (proc, "osc2Range", 2);
+    for (int i = 0; i < 20; ++i)
+        proc.runSenderTick();
+    {
+        bool dumped = false;
+        for (auto& m : sent) dumped = dumped || m.isSysEx();
+        check (proc.unitProgramUnknown.load() && ! dumped, "new instance: no dump before the unit's sound is known");
+    }
+    sent.clear();
+
+    // A parameter without a controller sends the whole program as one dump.
+    proc.unitProgramUnknown = false;   // as after the unit's dump
     proc.runSenderTick();
     {
         bs::sysex::Body b;
@@ -207,6 +218,32 @@ int main()
             proc.runSenderTick();
         sent.clear();
         proc.takeReceivedSysex();
+    }
+
+    // Loading a state: a default one (Logic gives one to a new instance) sends nothing; a real sound is recalled.
+    {
+        BassstationProcessor fresh;
+        fresh.stopSenderThreadForTest();
+        std::vector<juce::MidiMessage> out;
+        fresh.setMidiOutputForTest ([&out] (const juce::MidiMessage& m) { out.push_back (m); });
+        juce::MemoryBlock defaults;
+        fresh.getStateInformation (defaults);
+        fresh.setStateInformation (defaults.getData(), (int) defaults.getSize());
+        for (int i = 0; i < 50; ++i)
+            fresh.runSenderTick();
+        check (out.empty() && fresh.unitProgramUnknown.load(), "default state on load: nothing sent to the unit");
+
+        juce::MemoryBlock withSound;
+        proc.getStateInformation (withSound);   // proc has read the unit's dump
+        fresh.setStateInformation (withSound.getData(), (int) withSound.getSize());
+        for (int i = 0; i < 200; ++i)
+        {
+            fresh.runSenderTick();
+            juce::Thread::sleep (1);
+        }
+        bool dumped = false;
+        for (auto& m : out) dumped = dumped || m.isSysEx();
+        check (dumped && ! fresh.unitProgramUnknown.load(), "saved sound on load: recalled to the unit");
     }
 
     // MIDI clock from the host transport (LFO sync).

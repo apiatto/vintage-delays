@@ -926,7 +926,7 @@ void BassstationPanel::paint (juce::Graphics& g)
     g.setColour (setupText);
     if (proc.unitProgramUnknown.load() && status.isEmpty())
     {
-        info = "New program: SAVE, Sr, + on the unit to sync";
+        info = "Unit's sound not read yet: SAVE, Sr, + on the unit";
         g.setColour (juce::Colour (0xffffb040));
     }
     g.setFont (juce::FontOptions (10.5f));

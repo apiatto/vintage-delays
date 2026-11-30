@@ -320,6 +320,7 @@ void BassstationProcessor::applyDump (const bs::sysex::Body& b)
     }
     bodyChanged = true;
     unitProgramUnknown = false;
+    soundKnown = true;
     ++dumpsApplied;
 }
 
@@ -467,6 +468,7 @@ void BassstationProcessor::hiResTimerCallback()
     if (sendAllRequested.exchange (false))
     {
         unitProgramUnknown = false;   // the plugin imposes its whole sound
+        soundKnown = true;
         lastProgramSent = -1;
         for (auto& v : lastSent)
             v = -1;
@@ -644,6 +646,7 @@ void BassstationProcessor::timerCallback()
 void BassstationProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     auto state = apvts.copyState();
+    state.setProperty (StateIDs::soundKnown, soundKnown.load(), nullptr);
     if (auto xml = state.createXml())
         copyXmlToBinary (*xml, destData);
 }
@@ -659,6 +662,7 @@ void BassstationProcessor::setStateInformation (const void* data, int sizeInByte
     rxChannelCached = juce::jlimit (1, 16, (int) s.getProperty (StateIDs::rxChannel, bs::defaultChannel));
     txChannelCached = juce::jlimit (1, 16, (int) s.getProperty (StateIDs::txChannel, bs::defaultTxChannel));
 
+    bool known = (bool) s.getProperty (StateIDs::soundKnown, false);
     {
         juce::MemoryBlock hex;
         hex.loadFromHexString (s.getProperty (StateIDs::dumpBody).toString());
@@ -666,14 +670,23 @@ void BassstationProcessor::setStateInformation (const void* data, int sizeInByte
         {
             const juce::SpinLock::ScopedLockType lock (bodyLock);
             std::memcpy (body.data(), hex.getData(), body.size());
+            known = true;   // projects saved before soundKnown: a stored dump came from the unit
         }
     }
+    soundKnown = known;
 
     openPortsFromState();
-    if ((bool) s.getProperty (StateIDs::recallOnLoad, true))
+    // Only a real sound is recalled. A state with the default values (Logic hands one to a new instance)
+    // must not overwrite the unit's edit buffer: the plugin waits for the unit's sound instead.
+    if (known && (bool) s.getProperty (StateIDs::recallOnLoad, true))
+    {
         requestSendAll();
+    }
     else
+    {
+        unitProgramUnknown = true;
         resyncRequested = true;
+    }
 }
 
 int BassstationProcessor::getCurrentProgram()
