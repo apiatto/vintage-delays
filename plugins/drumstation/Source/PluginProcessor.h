@@ -27,6 +27,7 @@ inline constexpr const char* kit          = "kit";          // kit shown on the 
 inline constexpr const char* editVoice    = "editVoice";    // sound shown in the EDIT section
 inline constexpr const char* selectPrefix = "select";       // + section index: SELECT switch positions
 inline constexpr const char* congaSelect  = "congaSelect";
+inline constexpr const char* soundKnown   = "soundKnown";   // the saved sound came from the unit or was sent to it
 inline constexpr const char* dumpBody     = "dumpBody";     // last program dump (hex), keeps the unit's utility bytes
 } // namespace StateIDs
 
@@ -102,6 +103,10 @@ public:
     bool hasProgramInLibrary (int program) const;
     int programsInLibrary() const;
     std::atomic<int> lastProgramMissing { -1 };   // program chosen that the library does not know
+
+    // The editor's sound is the unit's (read from it, from the library, or sent to it). Until then
+    // levels are not sent, since a dump would overwrite the edit buffer, and a project does not recall it.
+    std::atomic<bool> soundKnown { false };
     std::atomic<int> dumpsSent { 0 };
 
     // SysEx received from the DrumStation since the last save, for SAVE DUMP .SYX.

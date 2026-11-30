@@ -885,7 +885,9 @@ void DrumstationPanel::paint (juce::Graphics& g)
 
         juce::String status = proc.isOutputOpen() ? "Output open" : "No MIDI output selected";
         const int missing = proc.lastProgramMissing.load();
-        if (missing >= 0)
+        if (missing < 0 && ! proc.soundKnown.load())
+            status << "  |  Read the unit first (MODE > SAVE, SS, +): levels are held until then";
+        else if (missing >= 0)
             status << "  |  Prog " << juce::String (missing).paddedLeft ('0', 2)
                    << " unknown: MODE > SAVE, SS, + to learn it";
         else if (loadStatus.isNotEmpty())

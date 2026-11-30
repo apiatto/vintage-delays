@@ -360,6 +360,7 @@ void DrumstationProcessor::applyDump (const ds::sysex::Body& b)
             }
         }
     bodyChanged = true;
+    soundKnown = true;
     ++dumpsApplied;
 }
 
@@ -406,6 +407,7 @@ void DrumstationProcessor::loadFromLibrary (int program)
         if (! juce::isPositiveAndBelow (program, ds::numPrograms) || ! inLibrary[(size_t) program])
         {
             lastProgramMissing = program;
+            soundKnown = false;   // the unit plays a program the editor does not know
             return;
         }
         b = library[(size_t) program];
@@ -503,6 +505,7 @@ void DrumstationProcessor::hiResTimerCallback()
 
     if (sendAllRequested.exchange (false))
     {
+        soundKnown = true;   // the editor imposes its whole sound
         lastProgramSent = -1;
         for (auto& v : lastSent)
             v = -1;
@@ -552,7 +555,9 @@ void DrumstationProcessor::hiResTimerCallback()
     for (size_t v = 0; v < levels.size() && ! levelChanged; ++v)
         levelChanged = pendingIncomingLevel[v].load() < 0
                     && juce::roundToInt (levels[v].value->load()) != lastLevelSent[v].load();
-    if ((levelChanged || dumpRequested.load()) && now >= nextDumpAtMs)
+    // A dump carries the whole sound: while the editor does not know the unit's sound (new instance,
+    // or a program the library has not learned) it would overwrite the edit buffer with stale values.
+    if ((levelChanged || dumpRequested.load()) && soundKnown.load() && now >= nextDumpAtMs)
     {
         dumpRequested = false;
         const auto b = currentBody();
@@ -700,6 +705,7 @@ void DrumstationProcessor::timerCallback()
 void DrumstationProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     auto state = apvts.copyState();
+    state.setProperty (StateIDs::soundKnown, soundKnown.load(), nullptr);
     if (auto xml = state.createXml())
         copyXmlToBinary (*xml, destData);
 }
@@ -715,6 +721,7 @@ void DrumstationProcessor::setStateInformation (const void* data, int sizeInByte
     rxChannelCached = juce::jlimit (1, 16, (int) s.getProperty (StateIDs::rxChannel, 10));
     txChannelCached = juce::jlimit (1, 16, (int) s.getProperty (StateIDs::txChannel, 10));
 
+    bool known = (bool) s.getProperty (StateIDs::soundKnown, false);
     {
         juce::MemoryBlock hex;
         hex.loadFromHexString (s.getProperty (StateIDs::dumpBody).toString());
@@ -722,13 +729,17 @@ void DrumstationProcessor::setStateInformation (const void* data, int sizeInByte
         {
             const juce::SpinLock::ScopedLockType lock (bodyLock);
             std::memcpy (body.data(), hex.getData(), body.size());
+            known = true;   // projects saved before soundKnown: a stored dump came from the unit
         }
     }
+    soundKnown = known;
 
     shownProgram = juce::roundToInt (apvts.getRawParameterValue (ParamIDs::program)->load());
     openPortsFromState();
-    // Total recall: the project's sound goes to the DrumStation when the project opens.
-    if ((bool) s.getProperty (StateIDs::recallOnLoad, true))
+    // Total recall: the project's sound goes to the DrumStation when the project opens. Only a real
+    // sound is recalled: Logic hands a new instance a state with the default values, which must not
+    // overwrite the unit's edit buffer.
+    if (known && (bool) s.getProperty (StateIDs::recallOnLoad, true))
         requestSendAll();
     else
         resyncRequested = true;

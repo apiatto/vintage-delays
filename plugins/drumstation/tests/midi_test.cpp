@@ -190,6 +190,41 @@ int main()
         userKnown = userKnown && proc.hasProgramInLibrary (p);
     check (userKnown, "all-programs dump fills programs 25-39");
 
+    // A new instance handed a default state (as Logic does) recalls nothing and holds level dumps
+    // until the unit's sound is known; a saved state with a known sound is recalled.
+    {
+        std::vector<juce::MidiMessage> sent2;
+        DrumstationProcessor fresh;
+        fresh.stopSenderThreadForTest();
+        fresh.setMidiOutputForTest ([&sent2] (const juce::MidiMessage& m) { sent2.push_back (m); });
+        DrumstationProcessor defaults;
+        juce::MemoryBlock defaultState;
+        defaults.getStateInformation (defaultState);
+        fresh.setStateInformation (defaultState.getData(), (int) defaultState.getSize());
+        setParam (fresh, DrumstationProcessor::paramId (bd909, ds::ctlLevel), 40);
+        juce::Thread::sleep (160);
+        for (int i = 0; i < 100; ++i)
+            fresh.runSenderTick();
+        bool anyDump = false;
+        for (const auto& m : sent2)
+            anyDump = anyDump || m.isSysEx() || m.isProgramChange();
+        check (! anyDump, "default state: no recall, level held (no dump, no program change)");
+
+        juce::MemoryBlock knownState;
+        proc.getStateInformation (knownState);   // proc has read a dump from the unit
+        sent2.clear();
+        fresh.setStateInformation (knownState.getData(), (int) knownState.getSize());
+        for (int i = 0; i < 150; ++i)
+        {
+            fresh.runSenderTick();
+            juce::Thread::sleep (2);
+        }
+        bool recalled = false;
+        for (const auto& m : sent2)
+            recalled = recalled || (m.isSysEx() && m.getRawDataSize() == ds::sysex::singleMessageSize);
+        check (recalled, "saved state with the unit's sound is recalled (dump sent)");
+    }
+
     std::printf ("%s\n", failures == 0 ? "all passed" : "FAILED");
     return failures == 0 ? 0 : 1;
 }
