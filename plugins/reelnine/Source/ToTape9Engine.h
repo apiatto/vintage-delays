@@ -9,8 +9,12 @@
 //   * the per-channel state lives in one struct, so the stereo and mono plugins share the code;
 //   * ToTape9Mono applied the input gain a second time before the saturation stage. That is off by
 //     default here (Settings::monoDoubleInputGain restores it);
-//   * latencySamples() reports the delay of the final clipper (one 44.1 kHz sample), which the
-//     original did not report to the host.
+//   * latencySamples() reports the one-sample delay of the final clipper, which the original did
+//     not report to the host.
+// Kept as in the original, although it is probably not what was meant: the ClipOnly3 shift loops
+// copy from the top down, so every slot of intermediate[] and slew[] ends up holding the newest
+// value. The clipper therefore always delays by exactly one sample (not "one 44.1 kHz sample")
+// and its slew and averaging see only the latest sample.
 // No JUCE in here: only the C++ standard library.
 
 #pragma once
@@ -362,12 +366,8 @@ struct Channel
 };
 } // namespace detail
 
-// Latency of the final clipper, in samples (one 44.1 kHz sample, rounded down).
-inline int latencySamples (double sampleRate)
-{
-    const int spacing = (int) std::floor (sampleRate / 44100.0);
-    return std::clamp (spacing, 1, 16);
-}
+// Latency of the final clipper, in samples: always one (see the note at the top).
+inline int latencySamples (double /*sampleRate*/) { return 1; }
 
 inline uint32_t randomSeed()
 {
