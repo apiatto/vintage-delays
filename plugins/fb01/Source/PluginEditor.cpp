@@ -348,8 +348,16 @@ Fb01Panel::Fb01Panel (Fb01Processor& p) : proc (p)
     };
     refreshPortLists();
 
-    for (auto* b : { &getButton, &sendButton, &backupButton, &loadButton, &saveButton, &recallButton })
+    for (auto* b : { &getButton, &sendButton, &presetsButton, &storeButton, &backupButton, &loadButton, &saveButton, &recallButton })
         addAndMakeVisible (*b);
+    presetsButton.setButtonText ("PRESETS");
+    presetsButton.setTooltip ("Voice library: your saved voices (Documents/FB-01 Editor/Voices), bank files, and the RAM banks. "
+                              "A chosen voice goes to the instrument, like LOAD .SYX.");
+    presetsButton.onClick = [this] { showPresetMenu(); };
+    storeButton.setButtonText ("STORE");
+    storeButton.setTooltip ("Writes the edited voice into a slot of RAM bank 1 or 2 on the FB-01, after a confirmation. "
+                            "The bank is saved to disk first.");
+    storeButton.onClick = [this] { showStoreMenu(); };
     getButton.setButtonText ("GET FROM UNIT");
     getButton.setTooltip ("Reads the voice of the selected instrument and the current configuration (nothing is written)");
     getButton.onClick = [this] { status.clear(); proc.requestGet(); };
@@ -360,7 +368,7 @@ Fb01Panel::Fb01Panel (Fb01Processor& p) : proc (p)
     backupButton.setTooltip ("Reads RAM banks 1-2 and all configurations and saves them in Documents/FB-01 Editor (nothing is written to the unit)");
     backupButton.onClick = [this] { status = "Backup: reading banks 1-2 and the configurations..."; proc.requestBackup(); };
     loadButton.setButtonText ("LOAD .SYX");
-    loadButton.setTooltip ("Opens an FB-01 voice or bank file. A voice goes to the instrument; a bank fills the FILE library.");
+    loadButton.setTooltip ("Opens an FB-01 voice or bank file. A voice goes to the instrument; a bank appears under PRESETS.");
     loadButton.onClick = [this] { loadFile(); };
     saveButton.setButtonText ("SAVE .SYX");
     saveButton.setTooltip ("Saves the edited voice as a .syx file (instrument voice dump)");
@@ -559,7 +567,8 @@ void Fb01Panel::showVoiceMenu()
 
 void Fb01Panel::loadFile()
 {
-    chooser = std::make_unique<juce::FileChooser> ("Open an FB-01 voice or bank", proc.getBackupFolder(), "*.syx");
+    proc.getLibraryFolder().createDirectory();
+    chooser = std::make_unique<juce::FileChooser> ("Open an FB-01 voice or bank", proc.getLibraryFolder(), "*.syx");
     chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
                           [this] (const juce::FileChooser& fc)
     {
@@ -568,7 +577,7 @@ void Fb01Panel::loadFile()
         if (file.existsAsFile() && file.loadFileAsData (data))
         {
             juce::String message;
-            proc.importSysex (data, message);
+            proc.importSysex (data, message, file.getFileNameWithoutExtension());
             status = message;
             nameEditor.setText (proc.getVoiceName().trimEnd(), false);
         }
@@ -578,7 +587,7 @@ void Fb01Panel::loadFile()
 void Fb01Panel::saveFile()
 {
     const auto name = proc.getVoiceName().trim();
-    chooser = std::make_unique<juce::FileChooser> ("Save the voice", proc.getBackupFolder().getChildFile ((name.isEmpty() ? "voice" : name) + ".syx"), "*.syx");
+    chooser = std::make_unique<juce::FileChooser> ("Save the voice", proc.getLibraryFolder().getChildFile ((name.isEmpty() ? "voice" : name) + ".syx"), "*.syx");
     chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting,
                           [this] (const juce::FileChooser& fc)
     {
@@ -590,6 +599,121 @@ void Fb01Panel::saveFile()
             if (file.replaceWithData (data.getData(), data.getSize()))
                 status = "Saved " + file.getFileName();
         }
+    });
+}
+
+void Fb01Panel::showPresetMenu()
+{
+    const auto groups = proc.scanLibrary();
+    std::vector<fb::Voice> flat;
+    juce::PopupMenu menu;
+    menu.addSectionHeader ("PRESETS");
+    menu.addItem (1, "Save the edited voice to the library...");
+    menu.addItem (2, "Open the library folder");
+    menu.addSeparator();
+    for (const auto& g : groups)
+    {
+        juce::PopupMenu sub;
+        for (size_t v = 0; v < g.voices.size(); ++v)
+        {
+            char name[fb::nameLength + 1];
+            fb::getName (g.voices[v], name);
+            sub.addItem (1000 + (int) flat.size(), juce::String ((int) v + 1).paddedLeft ('0', 2) + "  " + juce::String (name).trim());
+            flat.push_back (g.voices[v]);
+        }
+        menu.addSubMenu (g.name, sub);
+    }
+    if (groups.empty())
+        menu.addItem (3, "(no voices yet: save one, or press BACKUP RAM)", false);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&presetsButton),
+                        [safe = juce::Component::SafePointer<Fb01Panel> (this), flat] (int r)
+    {
+        if (safe == nullptr)
+            return;
+        auto& self = *safe;
+        if (r == 1)
+            self.askLibraryName();
+        else if (r == 2)
+        {
+            self.proc.getLibraryFolder().createDirectory();
+            self.proc.getLibraryFolder().startAsProcess();
+        }
+        else if (r >= 1000 && r - 1000 < (int) flat.size())
+        {
+            self.proc.loadPreset (flat[(size_t) (r - 1000)]);
+            self.nameEditor.setText (self.proc.getVoiceName().trimEnd(), false);
+            self.status = "Preset \"" + self.proc.getVoiceName().trim() + "\""
+                          + (self.proc.isOutputOpen() ? " sent to instrument #" + juce::String (self.proc.getInstrument() + 1) : juce::String (" loaded"));
+        }
+    });
+}
+
+void Fb01Panel::askLibraryName()
+{
+    auto* w = new juce::AlertWindow ("Save to the library",
+                                     "Name of the file. The FB-01 shows the first 7 characters.",
+                                     juce::MessageBoxIconType::NoIcon, this);
+    w->addTextEditor ("name", proc.getVoiceName().trim());
+    w->addButton ("SAVE", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    w->addButton ("CANCEL", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    w->enterModalState (true, juce::ModalCallbackFunction::create (
+        [safe = juce::Component::SafePointer<Fb01Panel> (this), w] (int r)
+    {
+        if (safe == nullptr || r != 1)
+            return;
+        juce::File written;
+        if (safe->proc.saveToLibrary (w->getTextEditorContents ("name"), written))
+        {
+            safe->status = "Saved to the library: " + written.getFileName();
+            safe->nameEditor.setText (safe->proc.getVoiceName().trimEnd(), false);
+        }
+        else
+            safe->status = "Not saved: empty name or the folder is not writable";
+    }), true);
+}
+
+void Fb01Panel::showStoreMenu()
+{
+    juce::PopupMenu menu;
+    menu.addSectionHeader ("STORE \"" + proc.getVoiceName().trim() + "\" INTO THE FB-01 RAM");
+    for (int bank = 0; bank < 2; ++bank)
+    {
+        juce::PopupMenu sub;
+        for (int v = 0; v < 48; ++v)
+            sub.addItem (1 + bank * 48 + v, juce::String (v + 1).paddedLeft ('0', 2) + "  " + voiceNameFor (bank, v));
+        menu.addSubMenu ("Bank " + juce::String (bank + 1) + "  RAM", sub, ! proc.isStoreBusy());
+    }
+    if (proc.isStoreBusy())
+        menu.addItem (200, "(a store is running)", false);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&storeButton),
+                        [safe = juce::Component::SafePointer<Fb01Panel> (this)] (int r)
+    {
+        if (safe != nullptr && r >= 1 && r <= 96)
+            safe->confirmStore ((r - 1) / 48, (r - 1) % 48);
+    });
+}
+
+void Fb01Panel::confirmStore (int bank, int slot)
+{
+    const auto newName = proc.getVoiceName().trim();
+    const auto oldName = voiceNameFor (bank, slot);
+    const auto where = "bank " + juce::String (bank + 1) + ", voice " + juce::String (slot + 1);
+    const auto options = juce::MessageBoxOptions()
+        .withIconType (juce::MessageBoxIconType::WarningIcon)
+        .withTitle ("Store into the FB-01")
+        .withMessage ("Replace \"" + oldName + "\" in " + where + " with \"" + newName + "\"?\n\n"
+                      "The editor reads the bank again, saves a copy in Documents/FB-01 Editor/Before store, "
+                      "turns memory protect off for the write and back on afterwards, then checks the result.")
+        .withButton ("STORE")
+        .withButton ("CANCEL")
+        .withAssociatedComponent (this);
+    juce::AlertWindow::showAsync (options, [safe = juce::Component::SafePointer<Fb01Panel> (this), bank, slot] (int r)
+    {
+        if (safe == nullptr || r != 1)
+            return;
+        juce::String message;
+        safe->proc.requestStore (bank, slot, message);
+        safe->status = message;
     });
 }
 
@@ -897,8 +1021,8 @@ void Fb01Panel::paint (juce::Graphics& g)
     g.setColour (textWhite);
     g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
     g.drawText ("MIDI OUT", 16, barY, 60, 48, juce::Justification::centredLeft);
-    g.drawText ("MIDI IN", 290, barY, 60, 48, juce::Justification::centredLeft);
-    g.drawText ("SYS CH", 556, barY, 50, 48, juce::Justification::centredLeft);
+    g.drawText ("MIDI IN", 246, barY, 54, 48, juce::Justification::centredLeft);
+    g.drawText ("SYS CH", 468, barY, 50, 48, juce::Justification::centredLeft);
     juce::String info = status;
     g.setColour (juce::Colour (0xff9cf07a));
     if (info.isEmpty())
@@ -908,21 +1032,23 @@ void Fb01Panel::paint (juce::Graphics& g)
         else info = "Editor and unit in sync";
     }
     g.setFont (juce::FontOptions (11.0f));
-    g.drawText (info, 1336, barY, 210, 48, juce::Justification::centredRight);
+    g.drawFittedText (info, 1358, barY, 190, 48, juce::Justification::centredRight, 2, 0.9f);
 }
 
 void Fb01Panel::resized()
 {
     const int y = barY + 10, h = 28;
-    outBox.setBounds (80, y, 200, h);
-    inBox.setBounds (346, y, 200, h);
-    sysChBox.setBounds (604, y, 56, h);
-    getButton.setBounds (676, y, 112, h);
-    sendButton.setBounds (794, y, 112, h);
-    backupButton.setBounds (912, y, 100, h);
-    loadButton.setBounds (1018, y, 86, h);
-    saveButton.setBounds (1110, y, 86, h);
-    recallButton.setBounds (1202, y, 124, h);
+    outBox.setBounds (76, y, 160, h);
+    inBox.setBounds (300, y, 160, h);
+    sysChBox.setBounds (520, y, 54, h);
+    getButton.setBounds (584, y, 104, h);
+    sendButton.setBounds (694, y, 104, h);
+    presetsButton.setBounds (804, y, 80, h);
+    storeButton.setBounds (890, y, 72, h);
+    backupButton.setBounds (968, y, 92, h);
+    loadButton.setBounds (1066, y, 78, h);
+    saveButton.setBounds (1150, y, 78, h);
+    recallButton.setBounds (1234, y, 116, h);
 }
 
 //==============================================================================

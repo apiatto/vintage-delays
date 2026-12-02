@@ -77,6 +77,10 @@ private:
     void stepVoice (int delta);
     void loadFile();
     void saveFile();
+    void showPresetMenu();
+    void showStoreMenu();
+    void confirmStore (int bank, int slot);
+    void askLibraryName();
     juce::String voiceNameFor (int bank, int voice) const;
 
     void drawSection (juce::Graphics&, juce::Rectangle<int>, const juce::String& title, juce::Colour stripe) const;
@@ -94,7 +98,7 @@ private:
 
     juce::TextEditor nameEditor;
     juce::ComboBox outBox, inBox, sysChBox;
-    juce::TextButton getButton, sendButton, backupButton, loadButton, saveButton, recallButton;
+    juce::TextButton getButton, sendButton, presetsButton, storeButton, backupButton, loadButton, saveButton, recallButton;
     juce::StringArray outIds, inIds;
     std::unique_ptr<juce::FileChooser> chooser;
 

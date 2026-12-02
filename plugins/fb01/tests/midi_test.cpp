@@ -189,6 +189,98 @@ int main()
     tick (4);
     check (sent.size() == 3 && bytesOf (sent[0]) == fb::sysex::requestVoiceBank (0, 0) && bytesOf (sent[1]) == fb::sysex::requestVoiceBank (0, 1)
            && bytesOf (sent[2]) == fb::sysex::requestAllConfigs (0), "backup asks for banks 1, 2 and all configurations");
+    // The backup is not completed here: the bank answers below belong to the store test.
+
+    sent.clear();
+
+    // STORE: reads the bank, keeps a copy, writes it back with one slot replaced between protect OFF and ON,
+    // then reads it again to check.
+    {
+        auto bankDump = [] (const std::vector<fb::Voice>& voices)
+        {
+            fb::sysex::Bytes header (64, 0);
+            const char* name = "DX21_3";
+            for (int k = 0; k < 6; ++k) { header[(size_t) (2 * k)] = (uint8_t) (name[k] & 15); header[(size_t) (2 * k + 1)] = (uint8_t) (name[k] >> 4); }
+            return fb::sysex::voiceBankDump (0, 0, header, voices);
+        };
+        std::vector<fb::Voice> bank;
+        for (int i = 0; i < 48; ++i)
+        {
+            fb::Voice x = fb::initVoice();
+            fb::setName (x, ("OLD" + juce::String (i)).toRawUTF8());
+            bank.push_back (x);
+        }
+        juce::String message;
+        setParam (proc, "algorithm", 2);
+        proc.setVoiceName ("NewOne");
+        const auto edited = proc.currentVoice();
+        tick (10);
+        sent.clear();
+        check (proc.requestStore (0, 5, message), "STORE starts");
+        tick (2);
+        check (sent.size() == 1 && bytesOf (sent[0]) == fb::sysex::requestVoiceBank (0, 0), "STORE first reads the bank");
+        sent.clear();
+
+        const auto copies = proc.getBackupFolder().getChildFile ("Before store");
+        copies.deleteRecursively();
+        const auto dump = bankDump (bank);
+        proc.receiveForTest (juce::MidiMessage (dump.data(), (int) dump.size()));
+        proc.applyIncomingForTest();
+        tick (80);   // the bank takes about 2 s on the cable
+        check (sent.size() == 4, "then protect OFF, the bank, protect ON, and a read to check");
+        if (sent.size() == 4)
+        {
+            check (bytesOf (sent[0]) == fb::sysex::systemParameter (0, fb::sysex::sysMemoryProtect, 0)
+                   && bytesOf (sent[2]) == fb::sysex::systemParameter (0, fb::sysex::sysMemoryProtect, 1)
+                   && bytesOf (sent[3]) == fb::sysex::requestVoiceBank (0, 0), "protect OFF / ON are both sent, not merged");
+            const auto b = bytesOf (sent[1]);
+            const auto pb = fb::sysex::parse (b.data(), b.size());
+            const auto written = fb::sysex::voicesFromBank (pb);
+            bool othersKept = written.size() == 48;
+            for (size_t k = 0; othersKept && k < 48; ++k)
+                if (k != 5 && written[k] != bank[k]) othersKept = false;
+            check (pb.kind == fb::sysex::Kind::voiceBank && pb.checksumOk && b.size() == 6363, "the bank goes out complete (6363 bytes)");
+            check (othersKept && written[5] == edited, "only slot 6 changes, the other 47 voices are kept");
+            check (pb.packets.size() == 49 && pb.packets[0] == fb::sysex::parse (dump.data(), dump.size()).packets[0], "the bank header (name) is kept");
+        }
+        check (copies.findChildFiles (juce::File::findFiles, false, "*.syx").size() == 1, "a copy of the bank is saved before writing");
+        sent.clear();
+
+        bank[5] = edited;
+        const auto back = bankDump (bank);
+        proc.receiveForTest (juce::MidiMessage (back.data(), (int) back.size()));
+        proc.applyIncomingForTest();
+        const auto st = proc.takeStatus();
+        check (st.contains ("checked") && ! proc.isStoreBusy(), "the read-back confirms the store");
+        check (! proc.requestStore (2, 0, message), "ROM banks cannot be stored to");
+    }
+
+    // Library: save a voice, find it in the scan, load it.
+    {
+        proc.getLibraryFolder().deleteRecursively();
+        juce::File written;
+        check (proc.saveToLibrary ("Brass bright", written) && written.getFileName() == "Brass bright.syx", "a voice is saved to the library");
+        juce::File second;
+        proc.saveToLibrary ("Brass bright", second);
+        check (second != written && second.existsAsFile(), "saving the same name again does not overwrite");
+        const auto groups = proc.scanLibrary();
+        bool found = false;
+        for (const auto& g : groups)
+            if (g.name == "My voices" && g.voices.size() == 2)
+                found = true;
+        check (found, "the library lists the saved voices");
+        sent.clear();
+        setParam (proc, "algorithm", 7);
+        tick (80);
+        sent.clear();
+        for (const auto& g : groups)
+            if (g.name == "My voices")
+                proc.loadPreset (g.voices[0]);
+        tick (3);
+        check (getParam (proc, "algorithm") == 2 && sent.size() == 1 && sent[0].getRawDataSize() == 139,
+               "a preset goes to the panel and to the instrument as one voice dump");
+        proc.getLibraryFolder().deleteRecursively();
+    }
 
     std::printf (failures == 0 ? "\nall tests passed\n" : "\n%d test(s) failed\n", failures);
     return failures == 0 ? 0 : 1;

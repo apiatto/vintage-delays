@@ -102,6 +102,18 @@ inline Bytes currentConfigDump (int sysCh, const Config& c)
     return m;
 }
 
+// Voice bank dump to RAM bank 0-1 (panel banks 1-2): the bank header packet as the unit sent it
+// (32 bytes in nibbles: name + reserved), then 48 voices. The unit refuses it while memory protect is on.
+inline Bytes voiceBankDump (int sysCh, int bank, const Bytes& headerPacket, const std::vector<Voice>& voices)
+{
+    Bytes m { 0xf0, 0x43, 0x75, (uint8_t) (sysCh & 15), 0x00, 0x00, (uint8_t) (bank & 0x7f) };
+    appendPacket (m, headerPacket);
+    for (const auto& v : voices)
+        appendPacket (m, nibbles (v.data(), v.size()));
+    m.push_back (0xf7);
+    return m;
+}
+
 //==============================================================================
 // Reading what the unit sends.
 

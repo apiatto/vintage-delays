@@ -91,10 +91,25 @@ public:
     void requestBackup();     // RAM banks 1-2 and all configurations, written to a dated folder
     juce::File getBackupFolder() const;
 
-    // RAM banks read from the unit (bank 1-2), for the library menu.
+    // RAM banks read from the unit (bank 1-2), for the library menu. Until the unit is read in this
+    // instance they come from the newest backup on disk; getBankSource says which.
     std::vector<fb::Voice> getBank (int bank) const;
+    juce::String getBankSource (int bank) const;
 
-    bool importSysex (const juce::MemoryBlock&, juce::String& message);   // a .syx file (voice or bank)
+    // STORE: writes the edited voice into slot 0-47 of RAM bank 0-1 on the unit. The bank is read again
+    // first (so nothing changed on the unit is lost), saved to Documents/FB-01 Editor/Before store,
+    // and sent back with the one slot replaced, between memory protect OFF and ON.
+    bool requestStore (int bank, int slot, juce::String& message);
+    bool isStoreBusy() const { return store.stage != Store::idle; }
+
+    // Preset library: .syx voices and banks in Documents/FB-01 Editor/Voices, plus the RAM banks.
+    struct LibraryGroup { juce::String name; std::vector<fb::Voice> voices; };
+    juce::File getLibraryFolder() const;
+    std::vector<LibraryGroup> scanLibrary() const;
+    void loadPreset (const fb::Voice&);                          // to the panel and, if a port is open, the instrument
+    bool saveToLibrary (const juce::String& name, juce::File& written);
+
+    bool importSysex (const juce::MemoryBlock&, juce::String& message, const juce::String& fileName = {});   // a .syx file (voice or bank)
     juce::MemoryBlock exportVoiceSysex() const;
 
     juce::AudioProcessorValueTreeState apvts;
@@ -120,13 +135,15 @@ private:
     void senderTick (double nowMs);
     void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage&) override;
     void send (const juce::MidiMessage&);
-    void queue (const fb::sysex::Bytes&);
+    void queue (const fb::sysex::Bytes&, bool coalesce = true);
     fb::Voice voiceFromParams() const;
     void storeImages();
     static bool isHostedByValidator();
     void openPortsFromState();
     void rememberPortsAsDefault();
     void writeBackupIfComplete();
+    void continueStore (const fb::sysex::Parsed& bank, const juce::MemoryBlock& raw);
+    void loadBanksFromLatestBackup();
 
     std::array<std::atomic<float>*, fb::numParams> values {};
     std::array<juce::RangedAudioParameter*, fb::numParams> params {};
@@ -149,6 +166,18 @@ private:
     std::vector<fb::sysex::Parsed> incoming;
     std::vector<juce::MemoryBlock> incomingRaw;
     std::array<std::vector<fb::Voice>, 2> ramBanks;
+    std::array<juce::String, 2> ramBankSource;
+    std::vector<fb::Voice> fileBank;
+    juce::String fileBankName;
+
+    struct Store
+    {
+        enum Stage { idle, reading, writing } stage = idle;
+        int bank = 0, slot = 0;
+        fb::Voice voice {};
+        double startedMs = 0.0;
+    };
+    Store store;
 
     struct Backup { bool active = false; juce::MemoryBlock bank1, bank2, configs; };
     Backup backup;

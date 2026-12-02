@@ -44,6 +44,45 @@ bool fromHex (const juce::String& s, std::array<uint8_t, N>& a)
 }
 
 juce::MidiMessage toMidi (const fb::sysex::Bytes& b) { return juce::MidiMessage (b.data(), (int) b.size()); }
+
+// Every FB-01 voice in a .syx file: single voices (instrument voice dumps) and whole banks.
+void extractVoices (const juce::MemoryBlock& data, std::vector<fb::Voice>& singles, std::vector<std::vector<fb::Voice>>& banks)
+{
+    const auto* d = static_cast<const uint8_t*> (data.getData());
+    const size_t size = data.getSize();
+    for (size_t i = 0; i < size; ++i)
+    {
+        if (d[i] != 0xf0)
+            continue;
+        size_t end = i + 1;
+        while (end < size && d[end] != 0xf7) ++end;
+        if (end >= size)
+            break;
+        const auto p = fb::sysex::parse (d + i, end - i + 1);
+        if (p.checksumOk && p.kind == fb::sysex::Kind::instrumentVoice && ! p.packets.empty())
+        {
+            fb::Voice v {};
+            if (fb::sysex::voiceFromPacket (p.packets[0], v))
+                singles.push_back (v);
+        }
+        else if (p.checksumOk && p.kind == fb::sysex::Kind::voiceBank)
+        {
+            auto voices = fb::sysex::voicesFromBank (p);
+            if (! voices.empty())
+                banks.push_back (std::move (voices));
+        }
+        i = end;
+    }
+}
+
+juce::String voiceName (const fb::Voice& v)
+{
+    char name[fb::nameLength + 1];
+    fb::getName (v, name);
+    return juce::String (name).trim();
+}
+
+juce::String bankLabel (int bank, int slot) { return "bank " + juce::String (bank + 1) + ", voice " + juce::String (slot + 1); }
 } // namespace
 
 Fb01Processor::Fb01Processor()
@@ -81,6 +120,7 @@ Fb01Processor::Fb01Processor()
     }
     lastSent = voiceFromParams();
     storeImages();
+    loadBanksFromLatestBackup();
     openPortsFromState();
 
     juce::Timer::startTimerHz (30);
@@ -234,9 +274,14 @@ void Fb01Processor::send (const juce::MidiMessage& m)
     midiOutActivity = true;
 }
 
-void Fb01Processor::queue (const fb::sysex::Bytes& b)
+void Fb01Processor::queue (const fb::sysex::Bytes& b, bool coalesce)
 {
     const juce::ScopedLock sl (queueLock);
+    if (! coalesce)
+    {
+        outQueue.push_back (b);
+        return;
+    }
     // A newer value of the same instrument or system parameter, or the same request, replaces a queued one:
     // dragging a value must not pile up messages.
     const bool parameter = b.size() == 8 && (b[4] == 0x10 || (b[4] & 0xf8) == 0x18);   // F0 43 75 0s 10|18+i pp dd F7
@@ -393,6 +438,158 @@ std::vector<fb::Voice> Fb01Processor::getBank (int bank) const
     return juce::isPositiveAndBelow (bank, 2) ? ramBanks[(size_t) bank] : std::vector<fb::Voice>();
 }
 
+juce::String Fb01Processor::getBankSource (int bank) const
+{
+    const juce::ScopedLock sl (inLock);
+    return juce::isPositiveAndBelow (bank, 2) ? ramBankSource[(size_t) bank] : juce::String();
+}
+
+void Fb01Processor::loadBanksFromLatestBackup()
+{
+    auto folders = getBackupFolder().findChildFiles (juce::File::findDirectories, false, "Backup *");
+    std::sort (folders.begin(), folders.end(), [] (const juce::File& a, const juce::File& b) { return a.getFileName() > b.getFileName(); });
+    for (const auto& folder : folders)
+    {
+        std::array<std::vector<fb::Voice>, 2> banks;
+        for (int b = 0; b < 2; ++b)
+        {
+            juce::MemoryBlock data;
+            std::vector<fb::Voice> singles;
+            std::vector<std::vector<fb::Voice>> found;
+            if (folder.getChildFile ("FB-01 bank " + juce::String (b + 1) + ".syx").loadFileAsData (data))
+                extractVoices (data, singles, found);
+            if (! found.empty())
+                banks[(size_t) b] = found.front();
+        }
+        if (banks[0].size() == 48 && banks[1].size() == 48)
+        {
+            const juce::ScopedLock sl (inLock);
+            for (size_t b = 0; b < 2; ++b)
+                if (ramBanks[b].empty())
+                {
+                    ramBanks[b] = banks[b];
+                    ramBankSource[b] = folder.getFileName().toLowerCase();
+                }
+            return;
+        }
+    }
+}
+
+bool Fb01Processor::requestStore (int bank, int slot, juce::String& message)
+{
+    if (! juce::isPositiveAndBelow (bank, 2) || ! juce::isPositiveAndBelow (slot, 48))
+        return false;
+    if (store.stage != Store::idle)
+    {
+        message = "A store is already running";
+        return false;
+    }
+    if (! isOutputOpen() || (midiIn == nullptr && testSink == nullptr))
+    {
+        message = "STORE needs both MIDI ports: the bank is read from the unit before it is written";
+        return false;
+    }
+    store.stage = Store::reading;
+    store.bank = bank;
+    store.slot = slot;
+    store.voice = voiceFromParams();
+    store.startedMs = juce::Time::getMillisecondCounterHiRes();
+    queue (fb::sysex::requestVoiceBank (getSysChannel() - 1, bank));
+    message = "Store: reading bank " + juce::String (bank + 1) + " from the unit...";
+    return true;
+}
+
+// The bank has arrived: keep a copy, replace the one slot, write it back between protect OFF and ON,
+// then read it again to check that the unit took it.
+void Fb01Processor::continueStore (const fb::sysex::Parsed& p, const juce::MemoryBlock& raw)
+{
+    auto status = [this] (const juce::String& s) { const juce::ScopedLock sl (inLock); statusQueue.add (s); };
+    auto voices = fb::sysex::voicesFromBank (p);
+    if (p.packets.size() != 49 || p.packets[0].size() != 64 || voices.size() != 48)
+    {
+        status ("Store cancelled: bank " + juce::String (store.bank + 1) + " did not arrive complete. Nothing was written.");
+        store.stage = Store::idle;
+        return;
+    }
+
+    const auto folder = getBackupFolder().getChildFile ("Before store");
+    folder.createDirectory();
+    const auto copy = folder.getChildFile ("FB-01 bank " + juce::String (store.bank + 1) + " "
+                                           + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M-%S") + ".syx");
+    if (! copy.replaceWithData (raw.getData(), raw.getSize()))
+    {
+        status ("Store cancelled: could not save a copy of the bank in Documents/FB-01 Editor. Nothing was written.");
+        store.stage = Store::idle;
+        return;
+    }
+
+    voices[(size_t) store.slot] = store.voice;
+    const int s = getSysChannel() - 1;
+    queue (fb::sysex::systemParameter (s, fb::sysex::sysMemoryProtect, 0), false);
+    queue (fb::sysex::voiceBankDump (s, store.bank, p.packets[0], voices), false);
+    queue (fb::sysex::systemParameter (s, fb::sysex::sysMemoryProtect, 1), false);
+    queue (fb::sysex::requestVoiceBank (s, store.bank), false);
+    store.stage = Store::writing;
+    store.startedMs = juce::Time::getMillisecondCounterHiRes();
+    status ("Store: writing \"" + voiceName (store.voice) + "\" to " + bankLabel (store.bank, store.slot) + "...");
+}
+
+juce::File Fb01Processor::getLibraryFolder() const { return getBackupFolder().getChildFile ("Voices"); }
+
+std::vector<Fb01Processor::LibraryGroup> Fb01Processor::scanLibrary() const
+{
+    std::vector<LibraryGroup> groups;
+    {
+        const juce::ScopedLock sl (inLock);
+        for (size_t b = 0; b < 2; ++b)
+            if (! ramBanks[b].empty())
+                groups.push_back ({ "RAM bank " + juce::String ((int) b + 1) + "  (" + ramBankSource[b] + ")", ramBanks[b] });
+        if (! fileBank.empty())
+            groups.push_back ({ "File: " + fileBankName, fileBank });
+    }
+
+    LibraryGroup mine { "My voices", {} };
+    std::vector<LibraryGroup> bankFiles;
+    auto files = getLibraryFolder().findChildFiles (juce::File::findFiles, true, "*.syx");
+    files.sort();
+    for (const auto& f : files)
+    {
+        juce::MemoryBlock data;
+        if (f.getSize() > 1000000 || ! f.loadFileAsData (data))
+            continue;
+        std::vector<std::vector<fb::Voice>> banks;
+        extractVoices (data, mine.voices, banks);
+        for (size_t k = 0; k < banks.size(); ++k)
+            bankFiles.push_back ({ f.getFileNameWithoutExtension() + (banks.size() > 1 ? " " + juce::String ((int) k + 1) : juce::String()),
+                                   std::move (banks[k]) });
+    }
+    std::stable_sort (mine.voices.begin(), mine.voices.end(),
+                      [] (const fb::Voice& a, const fb::Voice& b) { return voiceName (a).compareIgnoreCase (voiceName (b)) < 0; });
+    if (! mine.voices.empty())
+        groups.push_back (std::move (mine));
+    for (auto& g : bankFiles)
+        groups.push_back (std::move (g));
+    return groups;
+}
+
+void Fb01Processor::loadPreset (const fb::Voice& v)
+{
+    applyVoice (v, isOutputOpen());
+}
+
+bool Fb01Processor::saveToLibrary (const juce::String& name, juce::File& written)
+{
+    const auto clean = juce::File::createLegalFileName (name.trim());
+    if (clean.isEmpty())
+        return false;
+    setVoiceName (clean);   // the voice keeps the first 7 characters, the file the whole name
+    const auto folder = getLibraryFolder();
+    folder.createDirectory();
+    written = folder.getNonexistentChildFile (clean, ".syx", false);
+    const auto data = exportVoiceSysex();
+    return written.replaceWithData (data.getData(), data.getSize());
+}
+
 juce::String Fb01Processor::takeStatus()
 {
     const juce::ScopedLock sl (inLock);
@@ -466,7 +663,7 @@ void Fb01Processor::senderTick (double nowMs)
     {
         send (toMidi (next));
         // 3125 bytes/s on the cable, then a pause for the unit to digest it.
-        nextSendMs = nowMs + (double) next.size() * 0.32 + minGapMs;
+        nextSendMs = nowMs + (double) next.size() * 0.32 + minGapMs + (next.size() > 1000 ? minGapMs * 10.0 : 0.0);
         return;
     }
 
@@ -527,6 +724,14 @@ void Fb01Processor::timerCallback()
         statusQueue.add (s);
     };
 
+    if (store.stage != Store::idle && juce::Time::getMillisecondCounterHiRes() - store.startedMs > 15000.0)
+    {
+        status (store.stage == Store::reading
+                    ? "Store cancelled: bank " + juce::String (store.bank + 1) + " did not arrive (check MIDI IN). Nothing was written."
+                    : "Store sent, but the bank did not come back for the check: press BACKUP RAM to verify");
+        store.stage = Store::idle;
+    }
+
     using K = fb::sysex::Kind;
     for (size_t n = 0; n < batch.size(); ++n)
     {
@@ -566,8 +771,21 @@ void Fb01Processor::timerCallback()
                 {
                     auto voices = fb::sysex::voicesFromBank (p);
                     status ("Bank " + juce::String (p.number + 1) + " read: " + juce::String ((int) voices.size()) + " voices");
-                    const juce::ScopedLock sl (inLock);
-                    ramBanks[(size_t) p.number] = std::move (voices);
+                    {
+                        const juce::ScopedLock sl (inLock);
+                        ramBanks[(size_t) p.number] = voices;
+                        ramBankSource[(size_t) p.number] = "read from the unit";
+                    }
+                    if (store.stage == Store::reading && p.number == store.bank)
+                        continueStore (p, rawBatch[n]);
+                    else if (store.stage == Store::writing && p.number == store.bank)
+                    {
+                        const bool ok = voices.size() == 48 && voices[(size_t) store.slot] == store.voice;
+                        status (ok ? "Stored \"" + voiceName (store.voice) + "\" in " + bankLabel (store.bank, store.slot) + " (checked)"
+                                   : "The store did not take: " + bankLabel (store.bank, store.slot) + " still holds \""
+                                         + (voices.size() == 48 ? voiceName (voices[(size_t) store.slot]) : juce::String()) + "\"");
+                        store.stage = Store::idle;
+                    }
                 }
                 if (backup.active)
                     (p.number == 0 ? backup.bank1 : backup.bank2) = rawBatch[n];
@@ -578,9 +796,17 @@ void Fb01Processor::timerCallback()
                 status ("Configurations read");
                 break;
             case K::identification: status ("FB-01 answered on system channel " + juce::String (p.sysCh + 1)); break;
-            case K::ack:    ++acks;    status ("Unit: ACK (received)"); break;
-            case K::nak:    ++naks;    status ("Unit: NAK (checksum or transmission error)"); break;
-            case K::cancel: ++cancels; status ("Unit: CANCEL (memory protect on, or out of range)"); break;
+            case K::ack:    ++acks;    if (store.stage != Store::writing) status ("Unit: ACK (received)"); break;
+            case K::nak:
+                ++naks;
+                status (store.stage == Store::writing ? "The unit rejected the bank (NAK: transmission error). Its memory is unchanged."
+                                                      : "Unit: NAK (checksum or transmission error)");
+                break;
+            case K::cancel:
+                ++cancels;
+                status (store.stage == Store::writing ? "The unit refused the store (CANCEL). Its memory is unchanged."
+                                                      : "Unit: CANCEL (memory protect on, or out of range)");
+                break;
             case K::configMemory: case K::none: case K::other:
             default: break;
         }
@@ -606,41 +832,24 @@ void Fb01Processor::writeBackupIfComplete()
 //==============================================================================
 // Files
 
-bool Fb01Processor::importSysex (const juce::MemoryBlock& data, juce::String& message)
+bool Fb01Processor::importSysex (const juce::MemoryBlock& data, juce::String& message, const juce::String& fileName)
 {
-    const auto* d = static_cast<const uint8_t*> (data.getData());
-    const size_t size = data.getSize();
-    for (size_t i = 0; i < size; ++i)
+    std::vector<fb::Voice> singles;
+    std::vector<std::vector<fb::Voice>> banks;
+    extractVoices (data, singles, banks);
+    if (! singles.empty())
     {
-        if (d[i] != 0xf0)
-            continue;
-        size_t end = i + 1;
-        while (end < size && d[end] != 0xf7) ++end;
-        if (end >= size)
-            break;
-        const auto p = fb::sysex::parse (d + i, end - i + 1);
-        if (p.kind == fb::sysex::Kind::instrumentVoice && ! p.packets.empty())
-        {
-            fb::Voice v {};
-            if (fb::sysex::voiceFromPacket (p.packets[0], v))
-            {
-                applyVoice (v, isOutputOpen());
-                message = "Voice \"" + getVoiceName().trim() + "\" loaded";
-                return true;
-            }
-        }
-        if (p.kind == fb::sysex::Kind::voiceBank)
-        {
-            const auto voices = fb::sysex::voicesFromBank (p);
-            if (! voices.empty())
-            {
-                const juce::ScopedLock sl (inLock);
-                ramBanks[1] = voices;   // shown in the library as "file"
-                message = "Bank file loaded: " + juce::String ((int) voices.size()) + " voices in the library (FILE)";
-                return true;
-            }
-        }
-        i = end;
+        applyVoice (singles.front(), isOutputOpen());
+        message = "Voice \"" + getVoiceName().trim() + "\" loaded";
+        return true;
+    }
+    if (! banks.empty())
+    {
+        const juce::ScopedLock sl (inLock);
+        fileBank = banks.front();
+        fileBankName = fileName;
+        message = "Bank file loaded: " + juce::String ((int) fileBank.size()) + " voices under PRESETS";
+        return true;
     }
     message = "No FB-01 voice or bank found in the file";
     return false;
