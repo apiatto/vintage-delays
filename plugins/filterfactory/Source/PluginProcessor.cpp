@@ -441,6 +441,33 @@ void FilterFactoryProcessor::setStateInformation (const void* data, int sizeInBy
         resyncRequested = true;
 }
 
+void FilterFactoryProcessor::setCurrentProgram (int index)
+{
+    // Hosts may set the current program again while restoring a project: only a change applies a preset.
+    if (juce::isPositiveAndBelow (index, ff::numPresets) && index != currentPreset)
+        applyPreset (index);
+}
+
+const juce::String FilterFactoryProcessor::getProgramName (int index)
+{
+    return juce::isPositiveAndBelow (index, ff::numPresets) ? juce::String (ff::presets[index].name) : juce::String();
+}
+
+void FilterFactoryProcessor::applyPreset (int index)
+{
+    if (! juce::isPositiveAndBelow (index, ff::numPresets))
+        return;
+    currentPreset = index;
+    for (int i = 0; i < ff::numParams; ++i)
+        if (auto* p = params[(size_t) i])
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (p->convertTo0to1 ((float) ff::presets[index].values[i]));
+            p->endChangeGesture();
+        }
+    requestSendAll();
+}
+
 juce::AudioProcessorEditor* FilterFactoryProcessor::createEditor()
 {
     return new FilterFactoryEditor (*this);

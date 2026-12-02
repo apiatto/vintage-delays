@@ -106,7 +106,7 @@ private:
                 tapButton { PanelButton::Style::tap };
 
     juce::ComboBox outBox, inBox, channelBox;
-    juce::TextButton getButton, sendButton, recallButton, clockButton;
+    juce::TextButton getButton, sendButton, recallButton, clockButton, presetsButton;
     juce::StringArray outIds, inIds;
     juce::String status;
     int portRefreshCountdown = 0;

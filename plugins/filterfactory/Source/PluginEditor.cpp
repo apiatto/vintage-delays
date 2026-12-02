@@ -240,7 +240,7 @@ FilterFactoryPanel::FilterFactoryPanel (FilterFactoryProcessor& p) : proc (p)
     };
     refreshPortLists();
 
-    for (auto* b : { &getButton, &sendButton, &recallButton, &clockButton })
+    for (auto* b : { &getButton, &sendButton, &recallButton, &clockButton, &presetsButton })
         addAndMakeVisible (*b);
     getButton.setButtonText ("GET FROM UNIT");
     getButton.setTooltip ("Asks the Filter Factory for the state of every control (CC 18). Holding BYPASS on the unit does the same.");
@@ -248,6 +248,23 @@ FilterFactoryPanel::FilterFactoryPanel (FilterFactoryProcessor& p) : proc (p)
     sendButton.setButtonText ("SEND TO UNIT");
     sendButton.setTooltip ("Sends every control to the Filter Factory: the editor's setting replaces the unit's");
     sendButton.onClick = [this] { status.clear(); proc.requestSendAll(); };
+
+    presetsButton.setButtonText ("PRESETS");
+    presetsButton.setTooltip ("The artist presets of the owner's manual: choosing one sends the whole setting to the unit");
+    presetsButton.onClick = [this]
+    {
+        juce::PopupMenu menu;
+        for (int i = 0; i < ff::numPresets; ++i)
+            menu.addItem (i + 1, ff::presets[i].name);
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&presetsButton), [this] (int result)
+        {
+            if (result > 0)
+            {
+                proc.applyPreset (result - 1);
+                status = juce::String ("Preset: ") + ff::presets[result - 1].name;
+            }
+        });
+    };
 
     const auto& state = proc.apvts.state;
     recallButton.setButtonText ("RECALL ON LOAD");
@@ -597,13 +614,13 @@ void FilterFactoryPanel::paint (juce::Graphics& g)
     g.setColour (juce::Colour (0xff9cf07a));
     if (! proc.soundKnown.load())
     {
-        info = "Not read yet: GET FROM UNIT, or hold BYPASS";
+        info = "Not read yet: press GET FROM UNIT";
         g.setColour (juce::Colour (0xffffb040));
     }
     else if (info.isEmpty())
         info = "Editor and unit in sync";
     g.setFont (juce::FontOptions (11.0f));
-    g.drawText (info, juce::Rectangle<float> (1250.0f, sy, 290.0f, (float) stripHeight), juce::Justification::centredRight);
+    g.drawText (info, juce::Rectangle<float> (1300.0f, sy, 240.0f, (float) stripHeight), juce::Justification::centredRight);
 }
 
 void FilterFactoryPanel::resized()
@@ -627,10 +644,11 @@ void FilterFactoryPanel::resized()
     outBox.setBounds (84, sy, 210, h);
     inBox.setBounds (366, sy, 210, h);
     channelBox.setBounds (616, sy, 56, h);
-    getButton.setBounds (690, sy, 120, h);
-    sendButton.setBounds (820, sy, 120, h);
-    recallButton.setBounds (950, sy, 140, h);
-    clockButton.setBounds (1100, sy, 140, h);
+    getButton.setBounds (690, sy, 110, h);
+    sendButton.setBounds (806, sy, 110, h);
+    presetsButton.setBounds (922, sy, 100, h);
+    recallButton.setBounds (1028, sy, 130, h);
+    clockButton.setBounds (1164, sy, 130, h);
 }
 
 //==============================================================================

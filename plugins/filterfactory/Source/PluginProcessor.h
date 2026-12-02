@@ -48,11 +48,13 @@ public:
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override { return 0.0; }
 
-    int getNumPrograms() override { return 1; }
-    int getCurrentProgram() override { return 0; }
-    void setCurrentProgram (int) override {}
-    const juce::String getProgramName (int) override { return {}; }
+    // The manual's artist presets, offered to the host as factory presets.
+    int getNumPrograms() override { return ff::numPresets; }
+    int getCurrentProgram() override { return currentPreset; }
+    void setCurrentProgram (int) override;
+    const juce::String getProgramName (int) override;
     void changeProgramName (int, const juce::String&) override {}
+    void applyPreset (int);   // message thread: sets every parameter and sends the whole setting
 
     void getStateInformation (juce::MemoryBlock&) override;
     void setStateInformation (const void*, int) override;
@@ -118,6 +120,7 @@ private:
     std::function<void (const juce::MidiMessage&)> testSink;
 
     juce::ApplicationProperties appProperties;
+    int currentPreset = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FilterFactoryProcessor)
 };

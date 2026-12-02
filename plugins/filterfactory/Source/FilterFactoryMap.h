@@ -76,3 +76,26 @@ inline int fromController (const Param& p, int cc)
     return cc;
 }
 } // namespace ff
+
+namespace ff
+{
+// The "Artist Applications" of the owner's manual (section 3.2), turned into values. The manual gives
+// knob positions: the Frequency legend is logarithmic (20 Hz-27 kHz over the travel), the other knobs
+// are linear 0-10; "9 to 12 o'clock" is a third of the travel. Where it says "optional", "off" or
+// "to taste" the preset takes the plain choice (buzz off, division 1:1, mix 100 % or 80 %).
+struct Preset
+{
+    const char* name;
+    // Values in the order of params[]: buzz, trim, buzzEngage, frequency, resonance, filterType,
+    // filterEngage, fourPole, lfoWave, singleShot, lfoSpeed, lfoDivision, lfoDepth, mix, bypass.
+    int values[15];
+};
+
+inline constexpr Preset presets[] = {
+    { "Tap Tempo Filter Swoosh", { 0, 64, 0,  61, 51, 0, 1, 1, 1, 1, 42, 0,  64, 127, 0 } },
+    { "Phase Shifter",           { 0, 64, 0,  44,  0, 3, 1, 1, 2, 0, 25, 0, 127, 127, 0 } },
+    { "Funk Drum FX",            { 0, 64, 0,  31, 32, 2, 1, 0, 5, 0,  0, 0, 102, 100, 0 } },
+};
+inline constexpr int numPresets = (int) (sizeof (presets) / sizeof (presets[0]));
+static_assert (numParams == 15, "presets list one value per parameter");
+} // namespace ff

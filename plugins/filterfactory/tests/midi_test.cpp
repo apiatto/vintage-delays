@@ -146,6 +146,18 @@ int main()
         check (out.size() == 15 && res, "a saved setting from the unit is recalled on load");
     }
 
+    // Artist presets: the host sees them as programs, choosing one sends the whole setting.
+    {
+        check (proc.getNumPrograms() == 3 && proc.getProgramName (1) == "Phase Shifter", "3 artist presets as programs");
+        sent.clear();
+        proc.applyPreset (1);
+        for (int i = 0; i < 10; ++i) proc.runSenderTick();
+        bool notch = false, tri = false;
+        for (auto& m : sent) { notch = notch || isCc (m, 8, 3, ch); tri = tri || isCc (m, 10, 2, ch); }
+        check (sent.size() == 15 && notch && tri && getParam (proc, "lfoDepth") == 127,
+               "Phase Shifter preset: notch, triangle, depth 10, all 15 controllers sent");
+    }
+
     std::printf ("%s\n", failures == 0 ? "all passed" : "FAILURES");
     return failures == 0 ? 0 : 1;
 }
