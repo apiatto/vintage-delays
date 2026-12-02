@@ -27,10 +27,10 @@ using Voice = std::array<uint8_t, voiceBytes>;
 using Config = std::array<uint8_t, configBytes>;
 
 // Operators as the algorithm charts number them (OP1 = the carrier of algorithm 1) and the data block
-// that holds each one. The chip is an OPM relative (YM2164), whose registers are ordered M1, M2, C1, C2;
-// with the DX naming M1 = OP4, C1 = OP3, M2 = OP2, C2 = OP1. TO VERIFY with a ROM voice dump: in a
-// voice with algorithm 1 only OP1 should have a low total level.
-inline constexpr int blockOfOperator[4] = { 3, 1, 2, 0 };   // OP1..OP4 -> data block #0..#3
+// that holds each one. Verified on 2/12/2026 with Ale's RAM banks (DX21_3, DX21_4): the block at $28 has
+// total level 0 in 23 of 24 voices (OP1, a carrier in every algorithm), and in algorithm 5 the loud blocks
+// are $18 and $28 (OP3 and OP1, its carriers). So the blocks run OP4, OP3, OP2, OP1 (OPM M1, C1, M2, C2).
+inline constexpr int blockOfOperator[4] = { 3, 2, 1, 0 };   // OP1..OP4 -> data block #0..#3
 inline constexpr int operatorBlockBase (int block) { return 0x10 + 8 * block; }
 
 // Carriers of each algorithm (bit n = OP n+1), as on the DX21/TX81Z charts that share these algorithms.
