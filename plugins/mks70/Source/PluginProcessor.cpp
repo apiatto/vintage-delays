@@ -702,10 +702,22 @@ void Mks70Processor::handleIncomingMidiMessage (juce::MidiInput*, const juce::Mi
 void Mks70Processor::timerCallback()
 {
     std::vector<mks::sysex::Parsed> batch;
+    std::vector<juce::MemoryBlock> raw;
     {
         const juce::ScopedLock sl (inLock);
         batch.swap (incoming);
-        incomingRaw.clear();
+        raw.swap (incomingRaw);
+    }
+    // Everything the unit sends (APR, IPR, PGR) is kept in a log: it is the reference for decoding the
+    // packed patch format of the bulk dumps, and a record of the sounds the unit has played.
+    if (! raw.empty() && ! isHostedByValidator() && testSink == nullptr)
+    {
+        const auto folder = getDataFolder();
+        folder.createDirectory();
+        juce::FileOutputStream log (folder.getChildFile ("Received from the unit.syx"));
+        if (log.openedOk())
+            for (const auto& m : raw)
+                log.write (m.getData(), m.getSize());
     }
     auto status = [this] (const juce::String& s) { const juce::ScopedLock sl (inLock); statusQueue.add (s); };
 

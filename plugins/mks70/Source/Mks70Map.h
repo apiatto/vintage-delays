@@ -246,10 +246,23 @@ inline void setName (uint8_t* d, int length, const char* text)
     }
 }
 
+// Firmware before Vecoven 3.0 stored the digits of names typed on the panel as 00-09: those become '0'-'9'.
+inline uint8_t nameChar (uint8_t c)
+{
+    if (c <= 9) return (uint8_t) ('0' + c);
+    return (c >= 32 && c < 127) ? c : (uint8_t) ' ';
+}
+
+inline void repairName (uint8_t* d, int length)
+{
+    for (int i = 0; i < length; ++i)
+        d[i] = nameChar (d[i]);
+}
+
 inline void getName (const uint8_t* d, int length, char* out)
 {
     for (int i = 0; i < length; ++i)
-        out[i] = (d[i] >= 32 && d[i] < 127) ? (char) d[i] : ' ';
+        out[i] = (char) nameChar (d[i]);
     out[length] = 0;
 }
 
@@ -374,6 +387,7 @@ inline bool toneFromData (const std::vector<uint8_t>& data, Tone& t)
         return false;
     for (size_t i = 0; i < (size_t) toneBytes && i < data.size(); ++i)
         t[i] = data[i] & 0x7f;
+    repairName (t.data(), toneNameLength);
     return true;
 }
 
@@ -383,6 +397,7 @@ inline bool patchFromData (const std::vector<uint8_t>& data, Patch& p)
         return false;
     for (size_t i = 0; i < (size_t) patchBytes && i < data.size(); ++i)
         p[i] = data[i] & 0x7f;
+    repairName (p.data(), patchNameLength);
     return true;
 }
 } // namespace sysex

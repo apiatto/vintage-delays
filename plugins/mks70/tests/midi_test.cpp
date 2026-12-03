@@ -128,6 +128,17 @@ int main()
         check (t[0x3a] == 0x40, "VCA env mode ENV2 is 40");
     }
 
+    // Names typed on the panel with old firmware: digits stored as 00-09.
+    {
+        std::vector<uint8_t> data { 'H', 'O', 'R', 'N', 'Z', ' ', 0x01, ' ', ' ', ' ' };
+        data.resize (mks::toneBytes, 0);
+        mks::Tone t = mks::initTone();
+        mks::sysex::toneFromData (data, t);
+        char name[16];
+        mks::getName (t.data(), mks::toneNameLength, name);
+        check (juce::String (name).trimEnd() == "HORNZ 1" && t[6] == '1', "old-firmware digit 01 in a name reads and stores as '1'");
+    }
+
     // Messages on control channel 6 (SysEx channel byte 05).
     {
         check (mks::sysex::toneParameter (5, 0, 0x22, 0x48) == Bytes ({ 0xf0, 0x41, 0x36, 0x05, 0x24, 0x20, 0x01, 0x22, 0x48, 0xf7 }),
