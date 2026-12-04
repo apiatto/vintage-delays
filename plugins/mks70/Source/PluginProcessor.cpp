@@ -872,7 +872,9 @@ bool Mks70Processor::readBank (const juce::MemoryBlock& data, Bank& bank)
                 ++patches;
             }
         }
-        else if (p.kind == mks::sysex::Kind::toneBld && p.value < 50 && p.data.size() == (size_t) mks::toneBytes)
+        else if (p.kind == mks::sysex::Kind::toneBld && p.value < 50 && p.data.size() >= (size_t) mks::toneBytes)
+        // Longer: a fast dump lost the F7 and the next tone ran into this one; the first 59 bytes are still
+        // this tone (seen on Ale's unit with COMPATIBILITY OFF).
         {
             mks::Tone tone = mks::initTone();
             if (mks::sysex::toneFromData (p.data, tone))
