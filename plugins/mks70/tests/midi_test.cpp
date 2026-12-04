@@ -290,7 +290,7 @@ int main()
     {
         sent.clear();
         proc.requestSendAll();
-        run (10);
+        run (20);
         bool ok = sent.size() == 5;
         if (ok)
         {
@@ -310,7 +310,7 @@ int main()
         mks::setField (t, mks::toneFields[toneIndex ("cutoff")], 5);
         mks::setField (t, mks::toneFields[toneIndex ("env1A")], 99);
         proc.applyTone (0, t, true);
-        run (10);
+        run (20);
         check (sent.size() == 1 && sent[0] == mks::sysex::toneApr (5, 0, t), "a loaded tone goes as one APR");
     }
 
@@ -367,7 +367,7 @@ int main()
         other.setMidiOutputForTest ([&] (const juce::MidiMessage& m) { sent.push_back (bytesOf (m)); });
         other.setStateInformation (state.getData(), (int) state.getSize());
         double t = 1000.0;
-        for (int i = 0; i < 10; ++i) { t += 50.0; other.runSenderTick (t); }
+        for (int i = 0; i < 20; ++i) { t += 50.0; other.runSenderTick (t); }
         check (other.getToneName (0) == "FILE TONE" && getParam (other, "p_aTone") == 12, "state restores the sound");
         check (sent.size() == 5, "a known sound is recalled on load (send all)");
     }
@@ -388,11 +388,44 @@ int main()
         bank.toneValid[2] = true;
         sent.clear();
         const auto line = proc.loadBankPatch (bank, 9);
-        run (10);
+        run (20);
         const bool ok = sent.size() == 4 && sent[0] == mks::sysex::patchApr (5, p) && sent[1] == mks::sysex::toneApr (5, 0, t)
                      && sent[2][7] == 0x33 && sent[3][7] == 0x34;
         check (ok && proc.getToneName (0) == "BANK TONE" && proc.getPatchName() == "BANK PATCH", "bank patch: patch APR + bank tone A, ROM tone B left to the unit");
         check (line.contains ("B2") && line.contains ("ROM"), "bank patch status names the slot and the ROM tone");
+    }
+
+    // After a patch APR the unit reports the tones it loaded from its own memory: the editor's tones wait
+    // for that report, are sent after it, and the stale report does not reach the panel.
+    {
+        mks::Patch p = mks::initPatch();
+        mks::setName (p.data(), mks::patchNameLength, "HOLD PATCH");
+        mks::setField (p, mks::patchFields[patchIndex ("aTone")], 3);
+        mks::setField (p, mks::patchFields[patchIndex ("bTone")], 4);
+        Mks70Processor::Bank bank;
+        bank.patches[0] = p;
+        bank.patchValid[0] = true;
+        mks::Tone ta = mks::initTone(), tb = mks::initTone(), memory = mks::initTone();
+        mks::setName (ta.data(), mks::toneNameLength, "BANK A");
+        mks::setName (tb.data(), mks::toneNameLength, "BANK B");
+        mks::setName (memory.data(), mks::toneNameLength, "MEMORY");
+        bank.tones[3] = ta; bank.toneValid[3] = true;
+        bank.tones[4] = tb; bank.toneValid[4] = true;
+        run (20);
+        sent.clear();
+        proc.loadBankPatch (bank, 0);
+        run (2);
+        const bool onlyPatch = sent.size() == 1 && sent[0] == mks::sysex::patchApr (5, p);
+        for (int t = 0; t < 2; ++t)
+        {
+            const auto reply = mks::sysex::toneApr (5, t, memory);
+            proc.receiveForTest (juce::MidiMessage::createSysExMessage (reply.data() + 1, (int) reply.size() - 2));
+        }
+        proc.applyIncomingForTest();
+        run (4);   // 200 ms: well before the timeout
+        const bool ok = onlyPatch && sent.size() >= 3 && sent[1] == mks::sysex::toneApr (5, 0, ta) && sent[2] == mks::sysex::toneApr (5, 1, tb);
+        check (ok, "bank tones go after the unit reports its own tones for the patch");
+        check (proc.getToneName (0) == "BANK A" && proc.getToneName (1) == "BANK B", "the unit's stale report does not replace the bank tones on the panel");
     }
 
     std::printf ("\n%s (%d failure%s)\n", failures == 0 ? "PASSED" : "FAILED", failures, failures == 1 ? "" : "s");

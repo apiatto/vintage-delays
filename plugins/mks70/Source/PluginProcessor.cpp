@@ -287,6 +287,15 @@ void Mks70Processor::send (const juce::MidiMessage& m)
     midiOutActivity = true;
 }
 
+bool Mks70Processor::toneAprQueued (int tone) const
+{
+    const juce::ScopedLock sl (queueLock);
+    for (const auto& m : outQueue)
+        if (m.size() > 6 && m[0] == 0xf0 && m[2] == 0x35 && m[5] == 0x20 && m[6] == (uint8_t) (tone + 1))
+            return true;
+    return false;
+}
+
 void Mks70Processor::queue (const mks::sysex::Bytes& b)
 {
     const juce::ScopedLock sl (queueLock);
@@ -600,6 +609,15 @@ void Mks70Processor::senderTick (double nowMs)
     }
     if (! isOutputOpen() || nowMs < nextSendMs)
         return;
+    if (holdUntilMs > 0.0)
+    {
+        if (awaitingToneReplies.load() > 0 && nowMs < holdUntilMs)
+            return;
+        holdUntilMs = 0.0;
+        awaitingToneReplies = 0;
+        nextSendMs = nowMs + minGapMs;
+        return;
+    }
 
     const int ch = channelsCached[2].load() - 1;
 
@@ -638,6 +656,11 @@ void Mks70Processor::senderTick (double nowMs)
             send (juce::MidiMessage (next[0], next[1]));
         // 3125 bytes/s on the cable, then a pause for the unit to digest it.
         nextSendMs = nowMs + (double) next.size() * 0.32 + minGapMs;
+        if (next.size() > 6 && next[0] == 0xf0 && next[2] == 0x35 && next[5] == 0x30)
+        {
+            awaitingToneReplies = 2;
+            holdUntilMs = nowMs + patchReplyTimeoutMs;
+        }
         return;
     }
 
@@ -729,6 +752,14 @@ void Mks70Processor::timerCallback()
         {
             case K::toneApr:
             {
+                // The unit reporting the tone it loaded for a patch we sent: when our own tone for that
+                // slot is waiting to go out, the report is stale and must not reach the panel.
+                if (awaitingToneReplies.load() > 0)
+                {
+                    --awaitingToneReplies;
+                    if (toneAprQueued (t))
+                        break;
+                }
                 mks::Tone tone;
                 {
                     const juce::SpinLock::ScopedLockType lock (imageLock);
@@ -944,8 +975,8 @@ juce::String Mks70Processor::loadBankPatch (const Bank& bank, int index)
     {
         queue (mks::sysex::patchApr (ch, patch));
         for (int t = 0; t < 2; ++t)
-            if (fromBank[(size_t) t])
-                queue (mks::sysex::toneApr (ch, t, getTone (t)));
+            if (fromBank[(size_t) t])   // the bank's bytes as they are, not rebuilt from the panel
+                queue (mks::sysex::toneApr (ch, t, bank.tones[(size_t) mks::getField (patch, mks::patchFields[t == 0 ? 11 : 19])]));
         queue (mks::sysex::patchParameter (ch, 0x33, patch[0x33]));
         queue (mks::sysex::patchParameter (ch, 0x34, patch[0x34]));
     }

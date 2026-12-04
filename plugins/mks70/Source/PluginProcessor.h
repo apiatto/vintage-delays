@@ -176,6 +176,12 @@ private:
 
     std::atomic<bool> resyncRequested { false }, sendAllRequested { false };
     std::atomic<int> incomingPending { 0 };
+    // After a patch APR the unit loads both tones from its own memory and reports them (tone number +
+    // tone APR, menu 22). Tone APRs queued behind the patch wait for that report, or they are overwritten.
+    std::atomic<int> awaitingToneReplies { 0 };
+    double holdUntilMs = 0.0;
+    static constexpr double patchReplyTimeoutMs = 600.0;
+    bool toneAprQueued (int tone) const;
 
     juce::CriticalSection inLock;
     std::vector<mks::sysex::Parsed> incoming;
