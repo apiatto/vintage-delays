@@ -812,6 +812,7 @@ void PresetBrowser::resized()
     rescanBox = { w - 190, 8, 88, 26 };
     nextBox = { w - 274, 8, 78, 26 };
     prevBox = { w - 358, 8, 78, 26 };
+    saveBox = { w - 500, 8, 136, 26 };
     listArea = { 10, 44, 292, h - 54 };
     gridArea = { 314, 78, w - 324, h - 88 };
     patchesTab = { 314, 44, 110, 26 };
@@ -862,7 +863,7 @@ void PresetBrowser::paint (juce::Graphics& g)
     g.drawText ("PRESETS", 16, 8, 200, 26, juce::Justification::centredLeft);
     g.setColour (textDim);
     g.setFont (juce::FontOptions (11.5f));
-    g.drawText ("Click = load and send to the unit.  Arrows = previous / next.  Tab = patches / tones.  Esc = close.", 120, 8, 520, 26, juce::Justification::centredLeft);
+    g.drawText ("Click = load and send.  Arrows = previous / next.  Tab = patches / tones.  Esc = close.", 120, 8, 520, 26, juce::Justification::centredLeft);
 
     auto button = [&g] (juce::Rectangle<int> r, const juce::String& text, bool on)
     {
@@ -874,6 +875,7 @@ void PresetBrowser::paint (juce::Graphics& g)
         g.setFont (bold (11.0f));
         g.drawText (text, r, juce::Justification::centred);
     };
+    button (saveBox, "SAVE CURRENT SOUND", true);
     button (prevBox, "< PREV", false);
     button (nextBox, "NEXT >", false);
     button (rescanBox, "RESCAN", false);
@@ -1065,11 +1067,41 @@ void PresetBrowser::step (int delta)
     }
 }
 
+void PresetBrowser::saveCurrent()
+{
+    auto name = juce::File::createLegalFileName (proc.getPatchName().trim());
+    if (name.isEmpty()) name = "Patch";
+    const auto folder = proc.getDataFolder().getChildFile ("Patches");
+    folder.createDirectory();
+    auto file = folder.getChildFile (name + ".syx");
+    for (int n = 2; file.exists(); ++n)
+        file = folder.getChildFile (name + " " + juce::String (n) + ".syx");
+    const auto data = proc.exportSysex();
+    if (! file.replaceWithData (data.getData(), data.getSize()))
+    {
+        if (onStatus) onStatus ("Could not write " + file.getFullPathName());
+        return;
+    }
+    refresh();
+    for (size_t i = 0; i < sources.size(); ++i)
+        if (sources[i].files) selectSource ((int) i);
+    for (size_t i = 0; i < patchFiles.size(); ++i)
+        if (patchFiles[i] == file)
+        {
+            item = (int) i;
+            const int row = item / columns();
+            if (row >= gridScroll + rowsVisible()) gridScroll = row - rowsVisible() + 1;
+        }
+    if (onStatus) onStatus ("Saved \"" + file.getFileNameWithoutExtension() + "\" (patch and both tones) in Documents/MKS-70 Editor/Patches");
+    repaint();
+}
+
 void PresetBrowser::mouseDown (const juce::MouseEvent& e)
 {
     const auto p = e.getPosition();
     if (closeBox.contains (p)) { if (onClose) onClose(); return; }
     if (rescanBox.contains (p)) { refresh(); return; }
+    if (saveBox.contains (p)) { saveCurrent(); return; }
     if (prevBox.contains (p)) { step (-1); return; }
     if (nextBox.contains (p)) { step (1); return; }
     const bool isBank = source >= 0 && source < (int) sources.size() && sources[(size_t) source].bank >= 0;

@@ -95,6 +95,7 @@ private:
     void selectSource (int s);
     void load (int index);
     void step (int delta);
+    void saveCurrent();
 
     Mks70Processor& proc;
     std::vector<Mks70Processor::Bank> banks;
@@ -102,7 +103,7 @@ private:
     std::vector<Source> sources;
     int source = -1, item = -1, listScroll = 0, gridScroll = 0, toneTarget = 0;
     View view = View::patches;
-    juce::Rectangle<int> listArea, gridArea, closeBox, prevBox, nextBox, rescanBox, patchesTab, tonesTab, targetA, targetB;
+    juce::Rectangle<int> listArea, gridArea, saveBox, closeBox, prevBox, nextBox, rescanBox, patchesTab, tonesTab, targetA, targetB;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PresetBrowser)
 };
