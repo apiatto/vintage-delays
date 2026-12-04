@@ -12,6 +12,31 @@ int main (int argc, char** argv)
     std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());
     editor->setSize (width, juce::roundToInt (width * (double) Mks70Panel::designHeight / Mks70Panel::designWidth));
     juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+    if (argc > 3 && juce::String (argv[3]) == "presets")
+    {
+        // Opens the preset browser and steps to a patch.
+        std::function<juce::TextButton* (juce::Component&)> find = [&] (juce::Component& c) -> juce::TextButton*
+        {
+            if (auto* b = dynamic_cast<juce::TextButton*> (&c); b != nullptr && b->getButtonText() == "PRESETS") return b;
+            for (auto* child : c.getChildren())
+                if (auto* b = find (*child)) return b;
+            return nullptr;
+        };
+        if (auto* b = find (*editor))
+        {
+            b->triggerClick();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+            if (auto* browser = b->getParentComponent()->findChildWithID ("browser"))
+            {
+                if (argc > 4 && juce::String (argv[4]) == "tones")
+                    browser->keyPressed (juce::KeyPress (juce::KeyPress::tabKey));
+                browser->keyPressed (juce::KeyPress (juce::KeyPress::rightKey));
+                browser->keyPressed (juce::KeyPress (juce::KeyPress::rightKey));
+                browser->keyPressed (juce::KeyPress (juce::KeyPress::downKey));
+            }
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+        }
+    }
 
     const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 1.0f);
     out.deleteFile();

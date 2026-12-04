@@ -67,6 +67,46 @@ private:
     float wheelAccum = 0.0f;
 };
 
+// Preset browser: opens over the PG-800 with the PRESETS button. Sources on the left (backups, bank
+// files, saved patches), the 64 patches of a bank as the unit's A-H x 1-8 grid, or its 50 tones.
+// One click loads and sends; arrow keys step through the patches.
+class PresetBrowser : public juce::Component
+{
+public:
+    explicit PresetBrowser (Mks70Processor&);
+    void refresh();
+    std::function<void (const juce::String&)> onStatus;
+    std::function<void()> onClose;
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    bool keyPressed (const juce::KeyPress&) override;
+
+private:
+    struct Source { bool header = false; juce::String title, detail; int bank = -1; bool files = false; };
+    enum class View { patches, tones };
+
+    int itemCount() const;
+    int columns() const;
+    int rowsVisible() const;
+    juce::Rectangle<int> cellBounds (int index) const;   // empty when scrolled out
+    void selectSource (int s);
+    void load (int index);
+    void step (int delta);
+
+    Mks70Processor& proc;
+    std::vector<Mks70Processor::Bank> banks;
+    std::vector<juce::File> patchFiles;
+    std::vector<Source> sources;
+    int source = -1, item = -1, listScroll = 0, gridScroll = 0, toneTarget = 0;
+    View view = View::patches;
+    juce::Rectangle<int> listArea, gridArea, closeBox, prevBox, nextBox, rescanBox, patchesTab, tonesTab, targetA, targetB;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PresetBrowser)
+};
+
 class Mks70Panel : public juce::Component, private juce::Timer
 {
 public:
@@ -94,7 +134,7 @@ private:
     void refreshPortLists();
     void loadFile();
     void saveFile();
-    void showPresetMenu();
+    void toggleBrowser();
     void showWriteHelp();
 
     void drawFront (juce::Graphics&) const;
@@ -114,6 +154,7 @@ private:
     juce::TextButton getButton, sendButton, presetsButton, backupButton, loadButton, saveButton, recallButton;
     juce::StringArray outIds, inIds;
     std::unique_ptr<juce::FileChooser> chooser;
+    PresetBrowser browser;
 
     std::array<juce::Rectangle<int>, 8> bankKeys, numberKeys;
     std::array<juce::Rectangle<int>, 8> functionKeys;

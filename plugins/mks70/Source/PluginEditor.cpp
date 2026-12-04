@@ -68,7 +68,7 @@ void Mks70LookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& b,
     auto r = b.getLocalBounds().toFloat().reduced (0.5f);
     g.setColour (juce::Colour (down ? 0xff111214 : 0xff2b2c31).brighter (highlighted ? 0.12f : 0.0f));
     g.fillRoundedRectangle (r, 3.0f);
-    g.setColour (juce::Colour (0xff4a4c52));
+    g.setColour (! b.getClickingTogglesState() && b.getToggleState() ? pgOrange : juce::Colour (0xff4a4c52));
     g.drawRoundedRectangle (r, 3.0f, 1.0f);
     if (b.getClickingTogglesState())
     {
@@ -294,7 +294,7 @@ void LcdField::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDe
 }
 
 //==============================================================================
-Mks70Panel::Mks70Panel (Mks70Processor& p) : proc (p)
+Mks70Panel::Mks70Panel (Mks70Processor& p) : proc (p), browser (p)
 {
     setLookAndFeel (&lnf);
     using S = PgControl::Style;
@@ -480,7 +480,13 @@ Mks70Panel::Mks70Panel (Mks70Processor& p) : proc (p)
     sendButton.setTooltip ("Sends the patch and both tones as shown here (edit buffer only, nothing is written to memory)");
     sendButton.onClick = [this] { proc.requestSendAll(); status = "Patch and tones sent"; };
     presetsButton.setButtonText ("PRESETS");
-    presetsButton.onClick = [this] { showPresetMenu(); };
+    presetsButton.onClick = [this] { toggleBrowser(); };
+    presetsButton.setTooltip ("Opens the preset browser: backups of the unit, bank files and saved patches");
+    browser.setComponentID ("browser");
+    addChildComponent (browser);
+    browser.setBounds (16, pgY, 1168, statusY - pgY - 4);
+    browser.onStatus = [this] (const juce::String& m) { status = m; };
+    browser.onClose = [this] { toggleBrowser(); };
     backupButton.setButtonText ("BACKUP");
     backupButton.setTooltip ("Listens for the bulk dump: then on the MKS-70 press WRITE, turn to MIDI BULK DUMP INTERNAL, ENTER");
     backupButton.onClick = [this] { proc.startBackup(); };
@@ -710,95 +716,409 @@ void Mks70Panel::saveFile()
     });
 }
 
-void Mks70Panel::showPresetMenu()
+void Mks70Panel::toggleBrowser()
 {
-    juce::PopupMenu menu;
-    const auto tones = proc.getToneLibrary();
-    std::vector<juce::File> patchFiles;
-    juce::PopupMenu patches;
+    if (browser.isVisible())
+    {
+        browser.setVisible (false);
+        presetsButton.setToggleState (false, juce::dontSendNotification);
+        return;
+    }
+    browser.refresh();
+    browser.setVisible (true);
+    browser.toFront (true);
+    browser.grabKeyboardFocus();
+    presetsButton.setToggleState (true, juce::dontSendNotification);
+}
+
+//==============================================================================
+PresetBrowser::PresetBrowser (Mks70Processor& p) : proc (p)
+{
+    setWantsKeyboardFocus (true);
+}
+
+void PresetBrowser::refresh()
+{
+    const auto previous = source >= 0 && source < (int) sources.size() ? sources[(size_t) source].title : juce::String();
+    banks = proc.findBanks();
+    patchFiles.clear();
     for (const auto& f : proc.getDataFolder().getChildFile ("Patches").findChildFiles (juce::File::findFiles, true, "*.syx"))
         patchFiles.push_back (f);
     std::sort (patchFiles.begin(), patchFiles.end(), [] (const juce::File& a, const juce::File& b) { return a.getFileName().compareIgnoreCase (b.getFileName()) < 0; });
-    for (size_t i = 0; i < patchFiles.size(); ++i)
-        patches.addItem (1 + (int) i, patchFiles[i].getFileNameWithoutExtension());
-    menu.addSectionHeader ("SAVED PATCHES");
-    if (patchFiles.empty())
-        menu.addItem (-1, "(none yet: SAVE .SYX writes to Documents/MKS-70 Editor/Patches)", false);
-    else
-        menu.addSubMenu ("Patches (" + juce::String ((int) patchFiles.size()) + ")", patches);
 
-    // Banks: every bulk dump in Documents/MKS-70 Editor (backups and bank files), patch by patch.
-    auto banks = std::make_shared<std::vector<Mks70Processor::Bank>> (proc.findBanks());
-    menu.addSectionHeader ("BANKS  (bulk dumps in Documents/MKS-70 Editor)");
-    if (banks->empty())
-        menu.addItem (-1, "(none yet: press BACKUP, or put bank .syx files in Documents/MKS-70 Editor)", false);
-    for (size_t b = 0; b < banks->size() && b < 900; ++b)
+    sources.clear();
+    auto header = [this] (const juce::String& t) { Source h; h.header = true; h.title = t; sources.push_back (h); };
+    auto add = [this] (size_t b, const juce::String& title)
     {
-        const auto& bk = (*banks)[b];
-        juce::PopupMenu bankMenu;
-        for (int row = 0; row < 8; ++row)
+        Source s;
+        s.bank = (int) b;
+        s.title = title;
+        const int valid = (int) std::count (banks[b].patchValid.begin(), banks[b].patchValid.end(), true);
+        s.detail = valid == 64 ? juce::String() : juce::String (valid) + "/64";
+        sources.push_back (s);
+    };
+    // Backups first (newest first), then bank files grouped by their folder.
+    const auto root = proc.getDataFolder();
+    std::vector<size_t> files;
+    bool backups = false;
+    for (size_t b = 0; b < banks.size(); ++b)
+    {
+        if (! banks[b].name.startsWith ("MKS-70 Backup")) { files.push_back (b); continue; }
+        if (! backups) { header ("BACKUPS OF THE UNIT"); backups = true; }
+        add (b, banks[b].name.fromFirstOccurrenceOf ("MKS-70 Backup ", false, false));
+    }
+    auto folderOf = [&] (size_t b)
+    {
+        const auto parent = banks[b].file.getParentDirectory();
+        return parent == root ? juce::String ("BANK FILES") : parent.getRelativePathFrom (root).toUpperCase();
+    };
+    std::stable_sort (files.begin(), files.end(), [&] (size_t a, size_t b)
+    {
+        const int c = folderOf (a).compareNatural (folderOf (b));
+        return c != 0 ? c < 0 : banks[a].name.compareNatural (banks[b].name) < 0;
+    });
+    juce::String folder;
+    for (auto b : files)
+    {
+        if (folderOf (b) != folder) { folder = folderOf (b); header (folder); }
+        add (b, banks[b].name);
+    }
+    header ("SAVED PATCHES");
+    Source saved;
+    saved.files = true;
+    saved.title = "Documents/MKS-70 Editor/Patches";
+    saved.detail = juce::String ((int) patchFiles.size());
+    sources.push_back (saved);
+
+    int keep = -1;
+    for (size_t i = 0; i < sources.size(); ++i)
+        if (! sources[i].header && sources[i].title == previous) keep = (int) i;
+    if (keep < 0)
+        for (size_t i = 0; i < sources.size(); ++i)
+            if (! sources[i].header) { keep = (int) i; break; }
+    if (keep != source)
+    {
+        source = keep;
+        item = -1;
+        gridScroll = 0;
+    }
+    repaint();
+}
+
+void PresetBrowser::resized()
+{
+    const int w = getWidth(), h = getHeight();
+    closeBox = { w - 96, 8, 84, 26 };
+    rescanBox = { w - 190, 8, 88, 26 };
+    nextBox = { w - 274, 8, 78, 26 };
+    prevBox = { w - 358, 8, 78, 26 };
+    listArea = { 10, 44, 292, h - 54 };
+    gridArea = { 314, 78, w - 324, h - 88 };
+    patchesTab = { 314, 44, 110, 26 };
+    tonesTab = { 428, 44, 110, 26 };
+    targetA = { w - 120, 44, 50, 26 };
+    targetB = { w - 64, 44, 50, 26 };
+}
+
+int PresetBrowser::itemCount() const
+{
+    if (source < 0 || source >= (int) sources.size()) return 0;
+    const auto& s = sources[(size_t) source];
+    if (s.files) return (int) patchFiles.size();
+    return view == View::patches ? 64 : 50;
+}
+
+int PresetBrowser::columns() const
+{
+    if (source >= 0 && sources[(size_t) source].files) return 3;
+    return view == View::patches ? 8 : 10;
+}
+
+int PresetBrowser::rowsVisible() const
+{
+    if (source >= 0 && sources[(size_t) source].files) return gridArea.getHeight() / 30;
+    return view == View::patches ? 8 : 5;
+}
+
+juce::Rectangle<int> PresetBrowser::cellBounds (int index) const
+{
+    const int cols = columns(), row = index / cols - gridScroll, col = index % cols;
+    if (row < 0 || row >= rowsVisible()) return {};
+    const bool bankGrid = source >= 0 && ! sources[(size_t) source].files && view == View::patches;
+    const int left = gridArea.getX() + (bankGrid ? 26 : 0);
+    const int cw = (gridArea.getRight() - left) / cols;
+    const int ch = gridArea.getHeight() / rowsVisible();
+    return juce::Rectangle<int> (left + col * cw, gridArea.getY() + row * ch, cw, ch).reduced (3);
+}
+
+void PresetBrowser::paint (juce::Graphics& g)
+{
+    g.fillAll (juce::Colour (0xff1a1b1d));
+    g.setColour (pgOrange);
+    g.drawRect (getLocalBounds(), 2);
+
+    g.setColour (pgText);
+    g.setFont (bold (15.0f));
+    g.drawText ("PRESETS", 16, 8, 200, 26, juce::Justification::centredLeft);
+    g.setColour (textDim);
+    g.setFont (juce::FontOptions (11.5f));
+    g.drawText ("Click = load and send to the unit.  Arrows = previous / next.  Tab = patches / tones.  Esc = close.", 120, 8, 520, 26, juce::Justification::centredLeft);
+
+    auto button = [&g] (juce::Rectangle<int> r, const juce::String& text, bool on)
+    {
+        g.setColour (on ? juce::Colour (0xff5a3a1a) : juce::Colour (0xff2a2b2f));
+        g.fillRoundedRectangle (r.toFloat(), 3.0f);
+        g.setColour (on ? pgOrange : juce::Colour (0xff55575c));
+        g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 3.0f, 1.0f);
+        g.setColour (pgText);
+        g.setFont (bold (11.0f));
+        g.drawText (text, r, juce::Justification::centred);
+    };
+    button (prevBox, "< PREV", false);
+    button (nextBox, "NEXT >", false);
+    button (rescanBox, "RESCAN", false);
+    button (closeBox, "CLOSE", false);
+
+    // Sources.
+    g.setColour (juce::Colour (0xff111214));
+    g.fillRect (listArea);
+    const int rowH = 24;
+    for (int i = listScroll, y = listArea.getY(); i < (int) sources.size() && y + rowH <= listArea.getBottom(); ++i, y += rowH)
+    {
+        const auto& s = sources[(size_t) i];
+        const juce::Rectangle<int> r (listArea.getX(), y, listArea.getWidth(), rowH);
+        if (s.header)
         {
-            juce::PopupMenu rowMenu;
-            for (int n = 0; n < 8; ++n)
-            {
-                const int i = row * 8 + n;
-                const juce::String key = juce::String::charToString ((juce::juce_wchar) ('A' + row)) + juce::String (n + 1);
-                if (! bk.patchValid[(size_t) i])
-                {
-                    rowMenu.addItem (-1, key + "  (missing)", false);
-                    continue;
-                }
-                char name[32];
-                mks::getName (bk.patches[(size_t) i].data(), mks::patchNameLength, name);
-                rowMenu.addItem (100000 + (int) b * 100 + i, key + "  " + juce::String (name).trim());
-            }
-            bankMenu.addSubMenu (juce::String::charToString ((juce::juce_wchar) ('A' + row)), rowMenu);
+            g.setColour (pgOrange);
+            g.setFont (bold (10.5f));
+            g.drawText (s.title, r.withTrimmedLeft (8), juce::Justification::bottomLeft);
+            continue;
         }
-        menu.addSubMenu (bk.name, bankMenu);
+        if (i == source)
+        {
+            g.setColour (juce::Colour (0xff5a3a1a));
+            g.fillRect (r);
+        }
+        g.setColour (i == source ? juce::Colours::white : juce::Colour (0xffd8d8d4));
+        g.setFont (juce::FontOptions (12.5f));
+        g.drawText (s.title, r.withTrimmedLeft (16).withTrimmedRight (52), juce::Justification::centredLeft);
+        g.setColour (textDim);
+        g.setFont (juce::FontOptions (11.0f));
+        g.drawText (s.detail, r.withTrimmedRight (8), juce::Justification::centredRight);
     }
 
-    menu.addSectionHeader ("TONES FROM THE BULK DUMP" + (tones.empty() ? juce::String() : "  (" + proc.getToneLibrarySource() + ")"));
-    if (tones.empty())
-        menu.addItem (-1, "(none yet: press BACKUP and send the bulk dump from the unit)", false);
-    else
-        for (int t = 0; t < 2; ++t)
-        {
-            juce::PopupMenu sub;
-            for (size_t i = 0; i < tones.size(); ++i)
-                sub.addItem (10000 + t * 1000 + (int) i, tones[i].label);
-            menu.addSubMenu (juce::String ("Load a tone into ") + (t == 0 ? "A" : "B"), sub);
-        }
+    if (source < 0 || source >= (int) sources.size())
+        return;
+    const auto& src = sources[(size_t) source];
+    const Mks70Processor::Bank* bank = src.bank >= 0 && src.bank < (int) banks.size() ? &banks[(size_t) src.bank] : nullptr;
 
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (presetsButton),
-                        [this, tones, patchFiles, banks] (int r)
+    if (bank != nullptr)
     {
-        if (r >= 100000)
+        button (patchesTab, "PATCHES", view == View::patches);
+        button (tonesTab, "TONES", view == View::tones);
+        if (view == View::tones)
         {
-            const int b = (r - 100000) / 100, i = (r - 100000) % 100;
-            if (b < (int) banks->size())
-                status = proc.loadBankPatch ((*banks)[(size_t) b], i);
-            return;
+            g.setColour (textDim);
+            g.setFont (bold (10.5f));
+            g.drawText ("LOAD INTO", targetA.getX() - 80, targetA.getY(), 74, targetA.getHeight(), juce::Justification::centredRight);
+            button (targetA, "A", toneTarget == 0);
+            button (targetB, "B", toneTarget == 1);
         }
-        if (r >= 1 && r <= (int) patchFiles.size())
+    }
+    else
+    {
+        g.setColour (pgText);
+        g.setFont (bold (12.0f));
+        g.drawText (patchFiles.empty() ? "No saved patches yet: SAVE .SYX writes them to Documents/MKS-70 Editor/Patches"
+                                       : "Saved patches", patchesTab.withWidth (700), juce::Justification::centredLeft);
+    }
+
+    const bool bankGrid = bank != nullptr && view == View::patches;
+    if (bankGrid)
+    {
+        g.setColour (textDim);
+        g.setFont (bold (13.0f));
+        for (int row = 0; row < 8; ++row)
         {
-            juce::MemoryBlock data;
-            if (patchFiles[(size_t) r - 1].loadFileAsData (data))
+            const auto c = cellBounds (row * 8);
+            g.drawText (juce::String::charToString ((juce::juce_wchar) ('A' + row)), gridArea.getX(), c.getY(), 22, c.getHeight(), juce::Justification::centred);
+        }
+    }
+
+    for (int i = 0; i < itemCount(); ++i)
+    {
+        const auto r = cellBounds (i);
+        if (r.isEmpty()) continue;
+        juce::String key, name;
+        bool valid = true;
+        if (bank != nullptr && view == View::patches)
+        {
+            key = juce::String::charToString ((juce::juce_wchar) ('A' + i / 8)) + juce::String (i % 8 + 1);
+            valid = bank->patchValid[(size_t) i];
+            if (valid)
             {
-                juce::String message;
-                proc.importSysex (data, message, patchFiles[(size_t) r - 1].getFileNameWithoutExtension());
-                status = message;
+                char text[32];
+                mks::getName (bank->patches[(size_t) i].data(), mks::patchNameLength, text);
+                name = juce::String (text).trim();
             }
         }
-        else if (r >= 10000)
+        else if (bank != nullptr)
         {
-            const int t = (r - 10000) / 1000, i = (r - 10000) % 1000;
-            if (i < (int) tones.size())
+            key = juce::String (i + 1);
+            valid = bank->toneValid[(size_t) i];
+            if (valid)
             {
-                proc.applyTone (t, tones[(size_t) i].tone, proc.isOutputOpen());
-                status = "Tone \"" + proc.getToneName (t) + "\" loaded into " + (t == 0 ? "A" : "B");
+                char text[16];
+                mks::getName (bank->tones[(size_t) i].data(), mks::toneNameLength, text);
+                name = juce::String (text).trim();
             }
         }
-    });
+        else
+            name = patchFiles[(size_t) i].getFileNameWithoutExtension();
+
+        const bool selected = i == item;
+        g.setColour (selected ? juce::Colour (0xff3a2a14) : (valid ? cellBack : juce::Colour (0xff1d1e20)));
+        g.fillRoundedRectangle (r.toFloat(), 3.0f);
+        g.setColour (selected ? pgOrange : juce::Colour (0xff34363a));
+        g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 3.0f, selected ? 2.0f : 1.0f);
+        if (key.isNotEmpty())
+        {
+            g.setColour (selected ? pgOrange : textDim);
+            g.setFont (bold (10.0f));
+            g.drawText (key, r.reduced (6, 3).withHeight (14), juce::Justification::topLeft);
+        }
+        g.setColour (valid ? (selected ? juce::Colours::white : lcdGreen) : juce::Colour (0xff55575c));
+        g.setFont (mono (bankGrid ? 12.5f : 12.0f));
+        const auto textArea = key.isNotEmpty() ? r.reduced (6, 3).withTrimmedTop (14) : r.reduced (8, 2);
+        g.drawFittedText (valid ? name : juce::String ("(missing)"), textArea,
+                          key.isNotEmpty() ? juce::Justification::centredLeft : juce::Justification::centredLeft, 2, 1.0f);
+    }
+}
+
+void PresetBrowser::selectSource (int s)
+{
+    if (s < 0 || s >= (int) sources.size() || sources[(size_t) s].header)
+        return;
+    if (s != source)
+    {
+        source = s;
+        item = -1;
+        gridScroll = 0;
+    }
+    repaint();
+}
+
+void PresetBrowser::load (int index)
+{
+    if (source < 0 || index < 0 || index >= itemCount())
+        return;
+    const auto& src = sources[(size_t) source];
+    juce::String message;
+    if (src.files)
+    {
+        juce::MemoryBlock data;
+        if (patchFiles[(size_t) index].loadFileAsData (data))
+            proc.importSysex (data, message, patchFiles[(size_t) index].getFileNameWithoutExtension());
+    }
+    else if (src.bank >= 0 && src.bank < (int) banks.size())
+    {
+        const auto& bank = banks[(size_t) src.bank];
+        if (view == View::patches)
+        {
+            if (! bank.patchValid[(size_t) index]) return;
+            message = proc.loadBankPatch (bank, index);
+        }
+        else
+        {
+            if (! bank.toneValid[(size_t) index]) return;
+            proc.applyTone (toneTarget, bank.tones[(size_t) index], proc.isOutputOpen());
+            message = "Tone " + juce::String (index + 1) + " \"" + proc.getToneName (toneTarget) + "\" loaded into "
+                    + (toneTarget == 0 ? "A" : "B") + (proc.isOutputOpen() ? " and sent" : "");
+        }
+    }
+    item = index;
+    const int row = index / columns();
+    if (row < gridScroll) gridScroll = row;
+    if (row >= gridScroll + rowsVisible()) gridScroll = row - rowsVisible() + 1;
+    if (onStatus && message.isNotEmpty()) onStatus (message);
+    repaint();
+}
+
+void PresetBrowser::step (int delta)
+{
+    const int n = itemCount();
+    if (n == 0) return;
+    int i = item < 0 ? (delta > 0 ? -1 : n) : item;
+    for (int tries = 0; tries < n; ++tries)
+    {
+        i += delta;
+        if (i < 0 || i >= n) return;
+        const auto& src = sources[(size_t) source];
+        if (src.bank >= 0)
+        {
+            const auto& bank = banks[(size_t) src.bank];
+            if ((view == View::patches ? bank.patchValid[(size_t) i] : bank.toneValid[(size_t) i]) == false)
+                continue;
+        }
+        load (i);
+        return;
+    }
+}
+
+void PresetBrowser::mouseDown (const juce::MouseEvent& e)
+{
+    const auto p = e.getPosition();
+    if (closeBox.contains (p)) { if (onClose) onClose(); return; }
+    if (rescanBox.contains (p)) { refresh(); return; }
+    if (prevBox.contains (p)) { step (-1); return; }
+    if (nextBox.contains (p)) { step (1); return; }
+    const bool isBank = source >= 0 && source < (int) sources.size() && sources[(size_t) source].bank >= 0;
+    if (isBank && patchesTab.contains (p)) { view = View::patches; item = -1; gridScroll = 0; repaint(); return; }
+    if (isBank && tonesTab.contains (p)) { view = View::tones; item = -1; gridScroll = 0; repaint(); return; }
+    if (isBank && view == View::tones && targetA.contains (p)) { toneTarget = 0; repaint(); return; }
+    if (isBank && view == View::tones && targetB.contains (p)) { toneTarget = 1; repaint(); return; }
+    if (listArea.contains (p))
+    {
+        selectSource (listScroll + (p.y - listArea.getY()) / 24);
+        return;
+    }
+    for (int i = 0; i < itemCount(); ++i)
+        if (cellBounds (i).contains (p)) { load (i); return; }
+}
+
+void PresetBrowser::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+{
+    const int dir = w.deltaY < 0 ? 1 : -1;
+    if (listArea.contains (e.getPosition()))
+    {
+        const int maxScroll = juce::jmax (0, (int) sources.size() - listArea.getHeight() / 24);
+        listScroll = juce::jlimit (0, maxScroll, listScroll + dir * 2);
+    }
+    else
+    {
+        const int rows = (itemCount() + columns() - 1) / columns();
+        gridScroll = juce::jlimit (0, juce::jmax (0, rows - rowsVisible()), gridScroll + dir);
+    }
+    repaint();
+}
+
+bool PresetBrowser::keyPressed (const juce::KeyPress& k)
+{
+    const int cols = columns();
+    if (k == juce::KeyPress::escapeKey) { if (onClose) onClose(); return true; }
+    if (k == juce::KeyPress::tabKey && source >= 0 && sources[(size_t) source].bank >= 0)
+    {
+        view = view == View::patches ? View::tones : View::patches;
+        item = -1;
+        gridScroll = 0;
+        repaint();
+        return true;
+    }
+    if (k == juce::KeyPress::rightKey) { step (1); return true; }
+    if (k == juce::KeyPress::leftKey) { step (-1); return true; }
+    if (k == juce::KeyPress::downKey && item + cols < itemCount()) { load (juce::jmax (0, item) + (item < 0 ? 0 : cols)); return true; }
+    if (k == juce::KeyPress::upKey && item - cols >= 0) { load (item - cols); return true; }
+    return false;
 }
 
 void Mks70Panel::refreshPortLists()
