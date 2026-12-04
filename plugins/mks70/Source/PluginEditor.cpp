@@ -727,6 +727,36 @@ void Mks70Panel::showPresetMenu()
     else
         menu.addSubMenu ("Patches (" + juce::String ((int) patchFiles.size()) + ")", patches);
 
+    // Banks: every bulk dump in Documents/MKS-70 Editor (backups and bank files), patch by patch.
+    auto banks = std::make_shared<std::vector<Mks70Processor::Bank>> (proc.findBanks());
+    menu.addSectionHeader ("BANKS  (bulk dumps in Documents/MKS-70 Editor)");
+    if (banks->empty())
+        menu.addItem (-1, "(none yet: press BACKUP, or put bank .syx files in Documents/MKS-70 Editor)", false);
+    for (size_t b = 0; b < banks->size() && b < 900; ++b)
+    {
+        const auto& bk = (*banks)[b];
+        juce::PopupMenu bankMenu;
+        for (int row = 0; row < 8; ++row)
+        {
+            juce::PopupMenu rowMenu;
+            for (int n = 0; n < 8; ++n)
+            {
+                const int i = row * 8 + n;
+                const juce::String key = juce::String::charToString ((juce::juce_wchar) ('A' + row)) + juce::String (n + 1);
+                if (! bk.patchValid[(size_t) i])
+                {
+                    rowMenu.addItem (-1, key + "  (missing)", false);
+                    continue;
+                }
+                char name[32];
+                mks::getName (bk.patches[(size_t) i].data(), mks::patchNameLength, name);
+                rowMenu.addItem (100000 + (int) b * 100 + i, key + "  " + juce::String (name).trim());
+            }
+            bankMenu.addSubMenu (juce::String::charToString ((juce::juce_wchar) ('A' + row)), rowMenu);
+        }
+        menu.addSubMenu (bk.name, bankMenu);
+    }
+
     menu.addSectionHeader ("TONES FROM THE BULK DUMP" + (tones.empty() ? juce::String() : "  (" + proc.getToneLibrarySource() + ")"));
     if (tones.empty())
         menu.addItem (-1, "(none yet: press BACKUP and send the bulk dump from the unit)", false);
@@ -740,8 +770,15 @@ void Mks70Panel::showPresetMenu()
         }
 
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (presetsButton),
-                        [this, tones, patchFiles] (int r)
+                        [this, tones, patchFiles, banks] (int r)
     {
+        if (r >= 100000)
+        {
+            const int b = (r - 100000) / 100, i = (r - 100000) % 100;
+            if (b < (int) banks->size())
+                status = proc.loadBankPatch ((*banks)[(size_t) b], i);
+            return;
+        }
         if (r >= 1 && r <= (int) patchFiles.size())
         {
             juce::MemoryBlock data;

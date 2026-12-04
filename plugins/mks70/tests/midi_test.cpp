@@ -139,6 +139,47 @@ int main()
         check (juce::String (name).trimEnd() == "HORNZ 1" && t[6] == '1', "old-firmware digit 01 in a name reads and stores as '1'");
     }
 
+    // Packed bulk-dump patches: pairs recorded on Ale's unit (APR 12-34 | BLD bytes 18-47).
+    {
+        static const char* pairs[][2] = {
+            { "3e6f2726006000764759004a74004100210000004f74004001200001005a011a000001", "be6f272600764759804af4412100cff44020015a9a101080807f7e2704f9" },
+            { "4954272600000175133d002b00004e011f000000410c0543001b0001004b000c000001", "495427a60075133d00ab004e1f00410c431b014b0c10b080807e7f270423" },
+            { "435f27260000007f0d65000000004e01020001005700004e011e0001005a011a000101", "435f2726007f0de50080004e0201d7004e1e015a9a101080807f7f2704f9" },
+            { "3d4027261700007022520031000575011c0101002e0c004d011b000100750008000001", "3d4027261770225200b100759c01ae0c4d1b017508b01080807f7f270423" },
+            { "474c2c2b000001737f7f303a00045101250001004000044101250001005a021a000001", "474c2cab00737f7f30ba00512501c000412501da1a858680807e7f280423" },
+            { "40410706180000635e7f002a00064001410101002a00064d01400101003e001a000000", "4041070618635e7f00aa0040c101aa004dc0013e1ad0d080807f7e270402" },
+        };
+        auto hex = [] (const char* h)
+        {
+            std::vector<uint8_t> v;
+            for (size_t i = 0; h[i] != 0 && h[i + 1] != 0; i += 2)
+                v.push_back ((uint8_t) juce::String (juce::String::fromUTF8 (h + i, 2)).getHexValue32());
+            return v;
+        };
+        bool ok = true;
+        for (auto& pr : pairs)
+        {
+            const auto apr = hex (pr[0]), bld = hex (pr[1]);
+            std::vector<uint8_t> bytes (18, ' ');
+            const char* name = "TEST 1";
+            for (int i = 0; name[i] != 0; ++i) bytes[(size_t) i] = (uint8_t) name[i];
+            bytes[5] = 0x01;   // old-firmware digit
+            bytes.insert (bytes.end(), bld.begin(), bld.end());
+            std::vector<uint8_t> nibbles;
+            for (auto b : bytes) { nibbles.push_back ((uint8_t) (b >> 4)); nibbles.push_back ((uint8_t) (b & 15)); }
+            mks::Patch p {};
+            if (! mks::sysex::patchFromBld (nibbles, p)) { ok = false; continue; }
+            for (size_t i = 0; i < apr.size(); ++i)
+                if (p[0x12 + i] != apr[i])
+                {
+                    std::printf ("      address %02x: %02x, APR %02x\n", (int) (0x12 + i), p[0x12 + i], apr[i]);
+                    ok = false;
+                }
+            if (p[5] != '1' || p[0] != 'T') ok = false;
+        }
+        check (ok, "packed bulk-dump patches decode to the APR the unit sends (6 patches with key modes, bends, assigns, chase)");
+    }
+
     // Messages on control channel 6 (SysEx channel byte 05).
     {
         check (mks::sysex::toneParameter (5, 0, 0x22, 0x48) == Bytes ({ 0xf0, 0x41, 0x36, 0x05, 0x24, 0x20, 0x01, 0x22, 0x48, 0xf7 }),
@@ -329,6 +370,29 @@ int main()
         for (int i = 0; i < 10; ++i) { t += 50.0; other.runSenderTick (t); }
         check (other.getToneName (0) == "FILE TONE" && getParam (other, "p_aTone") == 12, "state restores the sound");
         check (sent.size() == 5, "a known sound is recalled on load (send all)");
+    }
+
+    // A bank patch: patch APR, the bank's user tone for A, nothing for the ROM tone of B, then 33/34.
+    {
+        Mks70Processor::Bank bank;
+        bank.name = "TEST";
+        mks::Patch p = mks::initPatch();
+        mks::setName (p.data(), mks::patchNameLength, "BANK PATCH");
+        mks::setField (p, mks::patchFields[patchIndex ("aTone")], 2);
+        mks::setField (p, mks::patchFields[patchIndex ("bTone")], 60);
+        bank.patches[9] = p;
+        bank.patchValid[9] = true;
+        mks::Tone t = mks::initTone();
+        mks::setName (t.data(), mks::toneNameLength, "BANK TONE");
+        bank.tones[2] = t;
+        bank.toneValid[2] = true;
+        sent.clear();
+        const auto line = proc.loadBankPatch (bank, 9);
+        run (10);
+        const bool ok = sent.size() == 4 && sent[0] == mks::sysex::patchApr (5, p) && sent[1] == mks::sysex::toneApr (5, 0, t)
+                     && sent[2][7] == 0x33 && sent[3][7] == 0x34;
+        check (ok && proc.getToneName (0) == "BANK TONE" && proc.getPatchName() == "BANK PATCH", "bank patch: patch APR + bank tone A, ROM tone B left to the unit");
+        check (line.contains ("B2") && line.contains ("ROM"), "bank patch status names the slot and the ROM tone");
     }
 
     std::printf ("\n%s (%d failure%s)\n", failures == 0 ? "PASSED" : "FAILED", failures, failures == 1 ? "" : "s");

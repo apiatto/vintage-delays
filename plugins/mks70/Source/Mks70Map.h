@@ -400,5 +400,46 @@ inline bool patchFromData (const std::vector<uint8_t>& data, Patch& p)
     repairName (p.data(), patchNameLength);
     return true;
 }
+
+// A patch of a bulk dump: 96 nibbles (high first) = 48 bytes, packed. The layout is not documented by
+// Roland or Vecoven; it was worked out on Ale's unit by comparing the bulk dump with the APR the unit
+// sends for the same patch (62 patches, every field matched). b[n] = byte n of the 48:
+//   0-17 name; 18-22 = 12-16 (bit 7 of 18 = bend bit 5); 20/21 bit 7 = key mode bits 1/0;
+//   23-26 = 19-1C (bit 7 of 25 = 33 X-Fade, bit 7 of 26 = bend bit 6); 27 = 1D, bit 7 = 21 hold A;
+//   28 = 1E; 29 = 20; 30 = 22, bit 7 = 23 porta A; 31 bit 0 = 24 bender A;
+//   32 = 26, bit 7 = 2A hold B; 33 = 27; 34 = 29; 35 = 2B, bit 7 = 2C porta B; 36 bit 0 = 2D bender B;
+//   37 = 2F, bit 7 = chase mode bit 1; 38 = 31, bit 7 = chase mode bit 0; 39/40 bits 5-7 = 1F/28 assign;
+//   45 bit 7 = 32 chase play; 47 bit 0 = 34 bend 12. The rest is not part of the APR.
+inline bool patchFromBld (const std::vector<uint8_t>& nibbles, Patch& p)
+{
+    if (nibbles.size() < 96)
+        return false;
+    uint8_t b[48];
+    for (int i = 0; i < 48; ++i)
+        b[i] = (uint8_t) (((nibbles[(size_t) (2 * i)] & 15) << 4) | (nibbles[(size_t) (2 * i + 1)] & 15));
+    auto lo = [&] (int n) { return (uint8_t) (b[n] & 0x7f); };
+    auto hi = [&] (int n) { return (b[n] >> 7) & 1; };
+    p = Patch {};
+    for (int i = 0; i < patchNameLength; ++i)
+        p[(size_t) i] = b[i];
+    repairName (p.data(), patchNameLength);
+    for (int i = 0; i < 5; ++i)
+        p[(size_t) (0x12 + i)] = lo (18 + i);
+    p[0x17] = (uint8_t) ((hi (18) << 5) | (hi (26) << 6));
+    p[0x18] = (uint8_t) (hi (21) | (hi (20) << 1));
+    for (int i = 0; i < 4; ++i)
+        p[(size_t) (0x19 + i)] = lo (23 + i);
+    p[0x1d] = lo (27);  p[0x1e] = lo (28);  p[0x1f] = (uint8_t) ((b[39] >> 5) & 7);
+    p[0x20] = lo (29);  p[0x21] = (uint8_t) hi (27);  p[0x22] = lo (30);  p[0x23] = (uint8_t) hi (30);
+    p[0x24] = (uint8_t) (b[31] & 1);
+    p[0x26] = lo (32);  p[0x27] = lo (33);  p[0x28] = (uint8_t) ((b[40] >> 5) & 7);
+    p[0x29] = lo (34);  p[0x2a] = (uint8_t) hi (32);  p[0x2b] = lo (35);  p[0x2c] = (uint8_t) hi (35);
+    p[0x2d] = (uint8_t) (b[36] & 1);
+    p[0x2f] = lo (37);  p[0x30] = (uint8_t) (hi (38) | (hi (37) << 1));  p[0x31] = lo (38);
+    p[0x32] = (uint8_t) hi (45);
+    p[0x33] = (uint8_t) hi (25);
+    p[0x34] = (uint8_t) (b[47] & 1);
+    return true;
+}
 } // namespace sysex
 } // namespace mks

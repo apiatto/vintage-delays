@@ -102,6 +102,22 @@ public:
     std::vector<ToneEntry> getToneLibrary() const;
     juce::String getToneLibrarySource() const;
 
+    // Bulk dumps (bank files, backups) in Documents/MKS-70 Editor and its subfolders.
+    struct Bank
+    {
+        juce::String name;
+        juce::File file;
+        std::array<bool, 64> patchValid {};
+        std::array<mks::Patch, 64> patches {};
+        std::array<bool, 50> toneValid {};
+        std::array<mks::Tone, 50> tones {};
+    };
+    static bool readBank (const juce::MemoryBlock&, Bank&);
+    std::vector<Bank> findBanks() const;
+    // Loads patch `index` of a bank with its tones (user tones 1-50 come from the same bank) and sends
+    // it to the unit. Returns a line for the status bar.
+    juce::String loadBankPatch (const Bank&, int index);
+
     bool importSysex (const juce::MemoryBlock&, juce::String& message, const juce::String& fileName = {});
     juce::MemoryBlock exportSysex() const;   // patch APR + tone A APR + tone B APR
 

@@ -857,6 +857,105 @@ bool Mks70Processor::importSysex (const juce::MemoryBlock& data, juce::String& m
     return false;
 }
 
+bool Mks70Processor::readBank (const juce::MemoryBlock& data, Bank& bank)
+{
+    int patches = 0;
+    forEachSysex (data, [&] (const mks::sysex::Parsed& p)
+    {
+        if (p.kind == mks::sysex::Kind::patchBld && p.value < 64)
+        {
+            mks::Patch patch;
+            if (mks::sysex::patchFromBld (p.data, patch))
+            {
+                bank.patches[(size_t) p.value] = patch;
+                bank.patchValid[(size_t) p.value] = true;
+                ++patches;
+            }
+        }
+        else if (p.kind == mks::sysex::Kind::toneBld && p.value < 50 && p.data.size() == (size_t) mks::toneBytes)
+        {
+            mks::Tone tone = mks::initTone();
+            if (mks::sysex::toneFromData (p.data, tone))
+            {
+                bank.tones[(size_t) p.value] = tone;
+                bank.toneValid[(size_t) p.value] = true;
+            }
+        }
+    });
+    return patches > 0;
+}
+
+std::vector<Mks70Processor::Bank> Mks70Processor::findBanks() const
+{
+    std::vector<Bank> banks;
+    for (const auto& f : getDataFolder().findChildFiles (juce::File::findFiles, true, "*.syx;*.SYX"))
+    {
+        if (f.getSize() < 2000 || f.getSize() > 200000)
+            continue;   // a single patch or tone, or something else
+        juce::MemoryBlock data;
+        if (! f.loadFileAsData (data))
+            continue;
+        Bank bank;
+        if (! readBank (data, bank))
+            continue;
+        bank.file = f;
+        const auto parent = f.getParentDirectory().getFileName();
+        bank.name = parent.startsWith ("Backup ") ? "MKS-70 " + parent : f.getFileNameWithoutExtension();
+        banks.push_back (std::move (bank));
+    }
+    std::sort (banks.begin(), banks.end(), [] (const Bank& a, const Bank& b)
+    {
+        const bool ba = a.name.startsWith ("MKS-70 Backup"), bb = b.name.startsWith ("MKS-70 Backup");
+        if (ba != bb) return ba;
+        return ba ? a.name > b.name : a.name.compareIgnoreCase (b.name) < 0;
+    });
+    return banks;
+}
+
+juce::String Mks70Processor::loadBankPatch (const Bank& bank, int index)
+{
+    if (index < 0 || index >= 64 || ! bank.patchValid[(size_t) index])
+        return "That patch did not arrive complete in this bulk dump";
+    const auto& patch = bank.patches[(size_t) index];
+    const bool send = isOutputOpen();
+    const int ch = getChannel (2) - 1;
+
+    // The patch first (it makes the unit load the tone numbers from its own memory), then the bank's
+    // tones over them. Tones 51-100 are the unit's ROM tones: the unit plays its own, the panel keeps
+    // what it showed.
+    applyPatch (patch, false);
+    std::array<bool, 2> fromBank { false, false };
+    juce::StringArray rom;
+    for (int t = 0; t < 2; ++t)
+    {
+        const int number = mks::getField (patch, mks::patchFields[t == 0 ? 11 : 19]);
+        if (number < 50 && bank.toneValid[(size_t) number])
+        {
+            applyTone (t, bank.tones[(size_t) number], false);
+            fromBank[(size_t) t] = true;
+        }
+        else
+            rom.add (juce::String (t == 0 ? "A" : "B") + " = " + juce::String (number + 1)
+                     + (number < 50 ? " (missing in the dump)" : " (ROM)"));
+    }
+    if (send)
+    {
+        queue (mks::sysex::patchApr (ch, patch));
+        for (int t = 0; t < 2; ++t)
+            if (fromBank[(size_t) t])
+                queue (mks::sysex::toneApr (ch, t, getTone (t)));
+        queue (mks::sysex::patchParameter (ch, 0x33, patch[0x33]));
+        queue (mks::sysex::patchParameter (ch, 0x34, patch[0x34]));
+    }
+    soundKnown = fromBank[0] && fromBank[1];
+    const char* row = "ABCDEFGH";
+    juce::String s = bank.name + " " + juce::String::charToString ((juce::juce_wchar) row[index / 8]) + juce::String (index % 8 + 1)
+                   + " \"" + getPatchName() + "\" loaded" + (send ? " and sent" : "");
+    if (! rom.isEmpty())
+        s << "; tones " << rom.joinIntoString (", ") << " are played from the unit's memory";
+    return s;
+}
+
 juce::MemoryBlock Mks70Processor::exportSysex() const
 {
     const int ch = getChannel (2) - 1;
