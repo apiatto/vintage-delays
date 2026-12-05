@@ -110,7 +110,7 @@ ParamKnob::ParamKnob()
 bool ParamKnob::isListKind (s400::ValueKind kind)
 {
     using K = s400::ValueKind;
-    return kind == K::inMode || kind == K::outMode || kind == K::xoverType || kind == K::lpfType || kind == K::gateType || kind == K::reverbType
+    return kind == K::inMode || kind == K::outMode || kind == K::phase || kind == K::xoverType || kind == K::lpfType || kind == K::gateType || kind == K::reverbType
         || kind == K::wave || kind == K::lfoSelect;
 }
 

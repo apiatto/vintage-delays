@@ -15,7 +15,9 @@
 
 namespace s400
 {
-enum class ValueKind { raw, percent, signed99, plusOne, onOff, ms16, defaultType, modifier, inMode, outMode, wave, lfoSelect, xoverType, freq, lpfType, gateType, reverbType, lowPass, gateTime };
+enum class ValueKind { raw, percent, signed99, plusOne, onOff, ms16, defaultType, modifier, inMode, outMode, wave, lfoSelect, xoverType, freq, lpfType, gateType, reverbType, lowPass, gateTime,
+                       // From the manual's ranges, same pattern as the verified signed values (raw - max); NOT yet seen on the display:
+                       dB12, signed50, semitones, msRaw, phase };
 
 // Crossover / filter frequencies, 25 Hz to 20 kHz in third octaves (manual pg. 17, 28): index 1Dh = 20 kHz (seen 5/12).
 inline const char* const freqNames[] = { "25Hz", "31.5Hz", "40Hz", "50Hz", "63Hz", "80Hz", "100Hz", "125Hz", "160Hz", "200Hz", "250Hz", "315Hz",
@@ -45,6 +47,19 @@ inline ValueKind kindOf (const char* name)
         || (n.rfind ("Out", 0) == 0 && n != "Output") || nameHas (name, " Out") || (n.rfind ("Dly", 0) == 0 && n.size() == 4))
         return ValueKind::percent;
     if (n == "Dispersion") return ValueKind::plusOne;
+    // Not yet verified on the unit (manual ranges, offset = maximum like Balance):
+    auto isBandName = [&n]   // graphic EQ bands are named by their frequency ("80Hz", "1.25kHz")
+    {
+        return n.size() > 2 && n.compare (n.size() - 2, 2, "Hz") == 0 && n.find (' ') == std::string::npos && (n[0] >= '0' && n[0] <= '9');
+    };
+    if (isBandName() || n == "Gain" || (nameHas (name, "Gain") && ! nameHas (name, "Level"))) return ValueKind::dB12;   // -12..+12
+    if (n.rfind ("Dtn", 0) == 0 || n.rfind ("Detn", 0) == 0) return ValueKind::signed50;                                // -50..+50 %
+    if (n.rfind ("Shft", 0) == 0) return ValueKind::semitones;                                                         // -24..+24
+    if (n == "Delay A" || n == "Delay B" || n == "Delay C" || n == "Delay D" || n == "Chorus Delay" || n == "Flange Delay" || n == "Delay")
+        return ValueKind::msRaw;
+    if (n.rfind ("Phase", 0) == 0) return ValueKind::phase;
+    if (n.rfind ("Bal ", 0) == 0) return ValueKind::signed99;
+    if (n == "FX level" || n == "Smear") return ValueKind::percent;
     if (n.rfind ("Default", 0) == 0) return ValueKind::defaultType;
     return ValueKind::raw;
 }
@@ -78,9 +93,14 @@ inline ValueRange rangeOf (ValueKind k)
         case ValueKind::reverbType: return { 0, 9 };
         case ValueKind::lowPass:    return { 0, numFreqs - 7 };
         case ValueKind::gateTime:   return { 0, 19 };
+        case ValueKind::dB12:       return { 0, 24 };
+        case ValueKind::signed50:   return { 0, 100 };
+        case ValueKind::semitones:  return { 0, 48 };
+        case ValueKind::msRaw:      return { 0, 255 };
+        case ValueKind::phase:      return { 0, 1 };
+        case ValueKind::outMode:    return { 0, 8 };
         case ValueKind::plusOne:
         case ValueKind::defaultType:
-        case ValueKind::outMode:    return { 0, 8 };
         case ValueKind::modifier:
         case ValueKind::wave:
         case ValueKind::lfoSelect:
@@ -129,6 +149,11 @@ inline std::string formatValue (ValueKind k, int raw)
         }
         case ValueKind::lowPass:   return raw >= 0 && raw + 6 < numFreqs ? freqNames[raw + 6] : std::to_string (raw);   // 0 = 100 Hz
         case ValueKind::gateTime:  return std::to_string ((raw + 1) * 25) + " ms";
+        case ValueKind::dB12:      { const int v = raw - 12; return (v > 0 ? "+" : "") + std::to_string (v) + " dB"; }
+        case ValueKind::signed50:  { const int v = raw - 50; return (v > 0 ? "+" : "") + std::to_string (v) + "%"; }
+        case ValueKind::semitones: { const int v = raw - 24; return (v > 0 ? "+" : "") + std::to_string (v) + " st"; }
+        case ValueKind::msRaw:     return std::to_string (raw) + " ms";
+        case ValueKind::phase:     return raw == 0 ? "Normal" : raw == 1 ? "Invert" : std::to_string (raw);
         case ValueKind::wave:      { static const char* w[] = { "Sin", "Tri", "SP1", "SP2", "SP3" }; return raw < 5 ? w[raw] : std::to_string (raw); }
         case ValueKind::lfoSelect: return raw == 0 ? "L-1" : raw == 1 ? "L-2" : std::to_string (raw);
         case ValueKind::modifier: return raw == 0xff ? "--" : std::to_string (raw);   // FF = not assigned

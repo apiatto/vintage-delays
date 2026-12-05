@@ -109,6 +109,9 @@ int main()
         CHECK (s400::defaultName (0x0c, 0) == "BrightHall" && s400::defaultName (0x15, 0) == "PingPong1" && s400::defaultName (0x0c, 0xff) == "Custom");
         CHECK (s400::formatValue (s400::ValueKind::inMode, 6) == "7 Quad Mono" && s400::formatValue (s400::ValueKind::inMode, 8) == "9 Dual Stereo2");
         CHECK (s400::formatValue (s400::ValueKind::outMode, 3) == "4 Stereo" && s400::formatValue (s400::ValueKind::outMode, 7) == "8 Dual Stereo1");
+        CHECK (s400::kindOf ("80Hz") == s400::ValueKind::dB12 && s400::formatValue (s400::ValueKind::dB12, 12) == "0 dB" && s400::formatValue (s400::ValueKind::dB12, 24) == "+12 dB");
+        CHECK (s400::kindOf ("ShftA") == s400::ValueKind::semitones && s400::formatValue (s400::ValueKind::semitones, 12) == "-12 st");
+        CHECK (s400::kindOf ("DetnC") == s400::ValueKind::signed50 && s400::kindOf ("Band1 Freq") == s400::ValueKind::raw && s400::rangeOf (s400::ValueKind::plusOne).hi == 255);
         CHECK (s400::formatValue (s400::kindIn (dly, 11, 16), proc.getValue (2, 11)) == "75%");
         CHECK (s400::formatValue (s400::kindIn (proc.getModules()[0].fx(), 8, 25), proc.getValue (0, 8)) == "7");
         CHECK (s400::formatValue (s400::kindIn (proc.getModules()[0].fx(), 0, 25), proc.getValue (0, 0)) == "On");

@@ -99,7 +99,7 @@ public:
     std::vector<PresetInfo> listPresets() const;
     static void parseOrigin (const juce::String& fileName, int& bank, int& number, juce::String& name);
     juce::String suggestedPresetName() const;   // "U041 Mono Delay Triplet" when the program is known
-    bool recallPreset (const juce::File&);      // to the unit's edit buffer; nothing is stored on the unit
+    bool recallPreset (const juce::File&, bool loadOriginFirst = false);   // to the unit's edit buffer; nothing is stored on the unit
     // Import: reads User programs from..to (0-based) one by one (LOAD + GET) and saves each as a preset.
     // It changes the unit's current program, never its memory.
     void startImport (int from, int to);
@@ -176,7 +176,7 @@ private:
     double getStartedMs = 0.0, regetAtMs = 0.0;
 
     struct Import { bool active = false; int first = 0, last = -1, current = -1, done = 0, saved = 0, returnBank = -1, returnNumber = -1;
-                    double stepStartedMs = 0.0; juce::File folder; };
+                    double stepStartedMs = 0.0; juce::File folder, restoreFile; };
     Import import;
     void importStep (int number);
     void importFinish (const juce::String& why);

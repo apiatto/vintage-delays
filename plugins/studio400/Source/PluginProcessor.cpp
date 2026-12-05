@@ -851,7 +851,7 @@ std::vector<Studio400Processor::PresetInfo> Studio400Processor::listPresets() co
     return out;
 }
 
-bool Studio400Processor::recallPreset (const juce::File& file)
+bool Studio400Processor::recallPreset (const juce::File& file, bool loadOriginFirst)
 {
     std::vector<ModuleState> loaded;
     if (! readProgramFile (file, loaded))
@@ -864,7 +864,7 @@ bool Studio400Processor::recallPreset (const juce::File& file)
     bool same = unitLayout.size() == loaded.size();
     for (size_t i = 0; same && i < loaded.size(); ++i)
         same = unitLayout[i].first == loaded[i].classId && unitLayout[i].second == loaded[i].effectId;
-    if (same || ! isOutputOpen() || bank < 0)
+    if ((same && ! loadOriginFirst) || ! isOutputOpen() || bank < 0)
     {
         modules = std::move (loaded);
         programKnown = true;
@@ -899,6 +899,14 @@ void Studio400Processor::startImport (int from, int to)
     import.returnNumber = programNumber;
     import.folder = getProgramsFolder().getChildFile ("From the unit " + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M"));
     import.folder.createDirectory();
+    // Changing program loses the edits in the unit's edit buffer: keep them here and put them back at the end.
+    if (! modules.empty())
+    {
+        const auto f = getProgramsFolder().getChildFile ("Before import")
+                           .getChildFile (juce::File::createLegalFileName (suggestedPresetName() + " - before import "
+                                                                              + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M")) + ".syx");
+        if (saveProgramFile (f)) import.restoreFile = f;
+    }
     importStep (import.first);
 }
 
@@ -915,7 +923,12 @@ void Studio400Processor::importFinish (const juce::String& why)
     const auto r = import;
     import.active = false;
     if (r.returnBank >= 0 && r.returnNumber >= 0)
-        selectProgram (r.returnBank, r.returnNumber);   // back to the program that was on the unit
+    {
+        if (r.restoreFile.existsAsFile())
+            recallPreset (r.restoreFile, true);          // back to that program, with the edits it had
+        else
+            selectProgram (r.returnBank, r.returnNumber);
+    }
     status (why + ": " + juce::String (r.saved) + " programs saved in " + r.folder.getFileName());
     sendChangeMessage();
 }
