@@ -89,7 +89,8 @@ private:
 
     // modules
     juce::OwnedArray<juce::TextButton> moduleTabs;
-    juce::TextButton onOffButton { "ON" };
+    juce::OwnedArray<juce::TextButton> onOffKeys;   // one per module tab; visible on effects only
+    juce::ComboBox defaultBox;                       // the module's Default (library preset), parameter 2
     juce::Viewport viewport;
     struct GroupArea : juce::Component
     {

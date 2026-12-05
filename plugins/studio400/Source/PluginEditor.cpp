@@ -163,7 +163,7 @@ void Studio400Editor::GroupArea::paint (juce::Graphics& g)
 
 namespace
 {
-constexpr int headerH = 80, leftW = 250, statusH = 28;
+constexpr int headerH = 92, leftW = 250, statusH = 28;
 
 juce::String twoHex (int v) { return juce::String::toHexString (v).paddedLeft ('0', 2).toUpperCase(); }
 
@@ -281,16 +281,18 @@ Studio400Editor::Studio400Editor (Studio400Processor& p) : AudioProcessorEditor 
     addAndMakeVisible (statusLabel);
 
     // module header and groups
-    onOffButton.setClickingTogglesState (true);
-    onOffButton.onClick = [this]
+    defaultBox.onChange = [this]
     {
-        proc.setValue (selectedModule, 0, onOffButton.getToggleState() ? 1 : 0);
-        touchedModule = selectedModule;
-        touchedParam = 0;
-        refreshValues();
+        const int idx = defaultBox.getSelectedId() - 1;
+        if (idx < 0) return;
+        // Loads the library preset on the unit (edit buffer only), then reads every value back.
+        proc.setValue (selectedModule, 2, idx);
+        statusLabel.setText ("Default " + defaultBox.getText() + " sent: reading the values back", juce::dontSendNotification);
+        juce::Component::SafePointer<Studio400Editor> safe (this);
+        juce::Timer::callAfterDelay (400, [safe] { if (safe != nullptr) safe->proc.requestGet(); });
     };
-    onOffButton.setTooltip ("Switches this effect on or off on the unit");
-    addAndMakeVisible (onOffButton);
+    defaultBox.setTooltip ("Library preset of this effect (page 1, Default on the unit). Custom = edited. Not stored on the unit");
+    addAndMakeVisible (defaultBox);
     viewport.setViewedComponent (&groupArea, false);
     viewport.setScrollBarsShown (true, false);
     addAndMakeVisible (viewport);
@@ -433,6 +435,7 @@ void Studio400Editor::rebuild()
     {
         lastLayoutSignature = signature;
         moduleTabs.clear();
+        onOffKeys.clear();
         int fxIndex = 0;
         for (int i = 0; i < (int) mods.size(); ++i)
         {
@@ -442,6 +445,26 @@ void Studio400Editor::rebuild()
                            + ", ID " + twoHex (m.effectId) + "h");
             b->onClick = [this, i] { selectModule (i); };
             addAndMakeVisible (b);
+            auto* k = onOffKeys.add (new juce::TextButton ("ON"));
+            k->setClickingTogglesState (true);
+            k->setTooltip ("Switches this effect on or off on the unit");
+            k->onClick = [this, i, k]
+            {
+                proc.setValue (i, 0, k->getToggleState() ? 1 : 0);
+                touchedModule = i;
+                touchedParam = 0;
+                refreshValues();
+            };
+            k->setVisible (m.isEffect());
+            if (m.isEffect()) addAndMakeVisible (k);
+        }
+        // Default list of the selected module.
+        defaultBox.clear (juce::dontSendNotification);
+        if (selectedModule < (int) mods.size() && mods[(size_t) selectedModule].isEffect())
+        {
+            const auto names = s400::defaultsOf (mods[(size_t) selectedModule].effectId);
+            for (size_t n = 0; n < names.size(); ++n)
+                defaultBox.addItem (names[n], (int) n + 1);
         }
 
         knobs.clear();
@@ -484,19 +507,24 @@ void Studio400Editor::refreshValues()
             knobs[(int) i]->set (shownParams[i].name, proc.getValue (selectedModule, n), proc.getKind (selectedModule, n),
                                  s400::maxDelayMs (m.fx()), proc.autoSlotOf (selectedModule, n));
         }
-        onOffButton.setVisible (m.isEffect());
-        const bool on = m.isEffect() && ! m.values.empty() && proc.getValue (selectedModule, 0) != 0;
-        onOffButton.setToggleState (on, juce::dontSendNotification);
-        onOffButton.setButtonText (on ? "ON" : "OFF");
+        const int def = m.isEffect() && m.values.size() > 2 ? proc.getValue (selectedModule, 2) : -1;
+        defaultBox.setVisible (m.isEffect() && defaultBox.getNumItems() > 0);
+        if (def == 0xff) defaultBox.setText ("Custom", juce::dontSendNotification);
+        else if (def >= 0) defaultBox.setSelectedId (def + 1, juce::dontSendNotification);
     }
     else
-        onOffButton.setVisible (false);
-
+        defaultBox.setVisible (false);
     for (int i = 0; i < moduleTabs.size(); ++i)
     {
         moduleTabs[i]->setToggleState (i == selectedModule, juce::dontSendNotification);
         const auto& m = mods[(size_t) i];
-        moduleTabs[i]->setAlpha (m.isEffect() && ! m.values.empty() && proc.getValue (i, 0) == 0 ? 0.55f : 1.0f);
+        const bool on = ! m.values.empty() && proc.getValue (i, 0) != 0;
+        moduleTabs[i]->setAlpha (m.isEffect() && ! on ? 0.55f : 1.0f);
+        if (i < onOffKeys.size())
+        {
+            onOffKeys[i]->setToggleState (on, juce::dontSendNotification);
+            onOffKeys[i]->setButtonText (on ? "ON" : "OFF");
+        }
     }
 
     for (int i = 0; i < Studio400Processor::numAutoSlots; ++i)
@@ -552,14 +580,18 @@ void Studio400Editor::layoutModuleTabs()
     std::vector<int> widths;
     for (auto* b : moduleTabs)
     {
-        const int w = juce::jmax (90, juce::GlyphArrangement::getStringWidthInt (juce::FontOptions (14.0f), b->getButtonText()) + 28);
+        const int w = juce::jmax (90, juce::GlyphArrangement::getStringWidthInt (juce::FontOptions (14.0f), b->getButtonText()) + 28)
+                      + (onOffKeys.size() > (int) widths.size() && onOffKeys[(int) widths.size()]->isVisible() ? 48 : 0);
         widths.push_back (w);
         total += w + gap;
     }
     const float scale = total > area.getWidth() ? (float) area.getWidth() / (float) total : 1.0f;
     for (int i = 0; i < moduleTabs.size(); ++i)
     {
-        moduleTabs[i]->setBounds (area.removeFromLeft ((int) (widths[(size_t) i] * scale)));
+        auto r = area.removeFromLeft ((int) (widths[(size_t) i] * scale));
+        if (i < onOffKeys.size() && onOffKeys[i]->isVisible())
+            onOffKeys[i]->setBounds (r.removeFromRight ((int) (46 * scale)).withTrimmedLeft (2));
+        moduleTabs[i]->setBounds (r);
         area.removeFromLeft ((int) (gap * scale));
     }
 }
@@ -606,7 +638,7 @@ void Studio400Editor::resized()
     // modules
     layoutModuleTabs();
     const int rightX = leftW + 12, rightW = W - leftW - 24;
-    onOffButton.setBounds (rightX + rightW - 80, headerH + 76, 80, 30);
+    defaultBox.setBounds (rightX + rightW - 230, headerH + 76, 230, 30);
     viewport.setBounds (rightX, headerH + 116, rightW, getHeight() - headerH - statusH - 122);
 
     // group cards, flowing left to right
@@ -678,14 +710,12 @@ void Studio400Editor::paint (juce::Graphics& g)
         g.setColour (text);
         g.setFont (juce::FontOptions (21.0f, juce::Font::bold));
         const juce::String title = m.isEffect() ? m.title() : shortTitle (m) + (m.classId == 0x01 ? "  (LFO and dynamics: links not shown)" : "");
-        g.drawText (title, rightX + 2, headerH + 76, rightW - 300, 30, juce::Justification::left);
-        if (m.isEffect() && ! m.values.empty())
+        g.drawText (title, rightX + 2, headerH + 76, rightW - 420, 30, juce::Justification::left);
+        if (m.isEffect())
         {
-            juce::String info = "Preset " + juce::String (proc.getValue (selectedModule, 1));
-            if (proc.getValue (selectedModule, 2) == 0xff) info << "   EDITED";
-            g.setColour (proc.getValue (selectedModule, 2) == 0xff ? amber : dim);
+            g.setColour (dim);
             g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
-            g.drawText (info, rightX + rightW - 300, headerH + 76, 210, 30, juce::Justification::right);
+            g.drawText (juce::String (s400::sizeLabel (m.classId)) + "   DEFAULT", rightX + rightW - 400, headerH + 76, 160, 30, juce::Justification::right);
         }
     }
 
@@ -721,25 +751,36 @@ void Studio400Editor::paintHeader (juce::Graphics& g)
     const int bank = proc.getProgramBank(), number = proc.getProgramNumber();
     const int x0 = (int) r.getX() + 10, y0 = (int) r.getY();
     g.setFont (juce::FontOptions (mono, 34.0f, juce::Font::bold));
-    g.drawText (number >= 0 ? juce::String (number + 1) : juce::String ("--"), x0, y0 + 2, 84, 38, juce::Justification::left);
+    g.drawText (number >= 0 ? juce::String (number + 1) : juce::String ("--"), x0, y0 + 6, 84, 38, juce::Justification::left);
     g.setFont (juce::FontOptions (mono, 9.5f, juce::Font::bold));
-    g.drawText (number < 0 ? "PROGRAM ?" : bank == 1 ? "FACTORY" : "USER", x0, y0 + 40, 84, 12, juce::Justification::left);
+    g.drawText (number < 0 ? "PROGRAM ?" : bank == 1 ? "FACTORY PRG" : "USER PRG", x0, y0 + 48, 84, 12, juce::Justification::left);
 
+    // Line 1 as on the unit's main screen: "1:Rvb 2:GtRv 3:Dly 4:Cho".
+    const auto& mods = proc.getModules();
+    juce::String line1;
+    int fx = 0;
+    for (const auto& m : mods)
+        if (m.isEffect()) line1 << (fx > 0 ? " " : "") << ++fx << ":" << s400::shortFxName (m.effectId);
+    const int textW = (int) r.getWidth() - 300;
+    g.setFont (juce::FontOptions (mono, 19.0f, juce::Font::bold));
+    g.drawText (line1.isNotEmpty() ? line1 : juce::String ("Not read yet: press GET"), x0 + 92, y0 + 3, textW, 24, juce::Justification::left);
+
+    // Line 2: program name (the number and name come from LOAD or a Program Change; GET alone does not give them).
     juce::String name = proc.getProgramName();
     if (number < 0)
-        name = proc.getModules().empty() ? "Not read yet: press GET" : "Program number unknown";
-    g.setFont (juce::FontOptions (mono, 19.0f, juce::Font::bold));
-    g.drawText (name.isNotEmpty() ? name : juce::String ("(name not read: press LOAD)"), x0 + 92, y0 + 4, (int) r.getWidth() - 300, 24,
-                juce::Justification::left);
+        name = mods.empty() ? "" : "Name and number: choose the program on the left and press LOAD";
+    else if (name.isEmpty())
+        name = "(name not read)";
+    g.setFont (juce::FontOptions (mono, 13.0f, juce::Font::bold));
+    g.drawText (name, x0 + 92, y0 + 29, textW, 18, juce::Justification::left);
 
-    // last value touched
+    // Line 3: last value touched.
     juce::String touched = "Turn a knob: its value shows here";
-    const auto& mods = proc.getModules();
     if (touchedModule >= 0 && touchedModule < (int) mods.size())
         touched = juce::String (touchedModule + 1) + " " + shortTitle (mods[(size_t) touchedModule]) + " > " + paramName (touchedModule, touchedParam)
                   + "  " + juce::String (s400::formatValue (proc.getKind (touchedModule, touchedParam), proc.getValue (touchedModule, touchedParam)));
-    g.setFont (juce::FontOptions (mono, 14.0f, juce::Font::plain));
-    g.drawText (touched, x0 + 92, y0 + 30, (int) r.getWidth() - 300, 20, juce::Justification::left);
+    g.setFont (juce::FontOptions (mono, 13.0f, juce::Font::plain));
+    g.drawText (touched, x0 + 92, y0 + 48, textW, 18, juce::Justification::left);
 
     // input levels
     const auto levels = proc.getInputLevels();

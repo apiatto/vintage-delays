@@ -9,6 +9,7 @@
 // Anything else (lists such as X-Over Type or Frequency) is shown as its raw index.
 
 #include "S400FxTable.h"
+#include "S400Defaults.h"
 #include <string>
 #include <vector>
 
@@ -80,7 +81,7 @@ inline std::string formatValue (ValueKind k, int raw)
         case ValueKind::wave:      { static const char* w[] = { "Sin", "Tri", "SP1", "SP2", "SP3" }; return raw < 5 ? w[raw] : std::to_string (raw); }
         case ValueKind::lfoSelect: return raw == 0 ? "L-1" : raw == 1 ? "L-2" : std::to_string (raw);
         case ValueKind::modifier: return raw == 0xff ? "--" : std::to_string (raw);   // FF = not assigned
-        case ValueKind::defaultType: return raw == 0xff ? "Edited" : std::to_string (raw);   // FF after any edit (seen 5/12)
+        case ValueKind::defaultType: return raw == 0xff ? "Custom" : std::to_string (raw);   // FF after any edit (seen 5/12)
         case ValueKind::raw:      break;
     }
     return std::to_string (raw);
