@@ -7,6 +7,39 @@ int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
     const juce::File out = juce::File::getCurrentWorkingDirectory().getChildFile (argc > 1 ? argv[1] : "d10-panel.png");
+    const bool browserShot = argc > 2 && juce::String (argv[2]) == "browser";
+    const auto tempData = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("d10-snapshot-data");
+    if (browserShot)
+    {
+        // A made-up backup, so the BROWSER window has names to show.
+        namespace sx = d10::sysex;
+        tempData.deleteRecursively();
+        const auto folder = tempData.getChildFile ("Backup 2026-01-01 00-00-00");
+        folder.createDirectory();
+        juce::MemoryBlock mb;
+        auto add = [&mb] (const sx::Bytes& b) { mb.append (b.data(), b.size()); };
+        const char* names[] = { "Fantasia       ", "Pizz Strings   ", "Timbass        ", "Brass Section  ",
+                                "Glass Pad Split", "Slap Bass      ", "Choir Pad      ", "Synth Lead     " };
+        for (int n = 0; n < 128; ++n)
+        {
+            d10::Patch p {};
+            const auto name = juce::String (names[n % 8]).trimEnd() + " " + juce::String (n / 8 + 1);
+            for (int i = 0; i < 16; ++i)
+                p[(size_t) (d10::patchOff::name + i)] = (uint8_t) (i < name.length() ? name[i] : ' ');
+            add (sx::dataSet (0x10, sx::patchMemory + n * 38, p.data(), p.size()));
+            const uint8_t timbre[8] = { (uint8_t) (n % 3), (uint8_t) (n % 64), 24, 50, 12, 0, 1, 0 };
+            add (sx::dataSet (0x10, sx::timbreMemory + n * 8, timbre, 8));
+        }
+        for (int s = 0; s < 64; ++s)
+        {
+            auto t = d10::initTone();
+            d10::setToneName (t, ("User Tone " + juce::String (s + 1)).toRawUTF8());
+            for (auto& m : sx::dataSetChunks (0x10, sx::toneMemorySlot (s), t.data(), t.size()))
+                add (m);
+        }
+        folder.getChildFile ("D-10 backup.syx").replaceWithData (mb.getData(), mb.getSize());
+        D10Processor::setDataFolderForTest (tempData);
+    }
     D10Processor proc;
     if (argc > 2 && juce::String (argv[2]) == "demo")
     {
@@ -38,6 +71,10 @@ int main (int argc, char** argv)
         proc.applyIncomingForTest();
     }
     std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());
+    if (browserShot)
+        for (auto* c : editor->getChildren())
+            if (auto* b = dynamic_cast<juce::Button*> (c); b != nullptr && b->getButtonText() == "BROWSER")
+                b->triggerClick();
     juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
     const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);
     out.deleteFile();
@@ -45,5 +82,7 @@ int main (int argc, char** argv)
     juce::PNGImageFormat().writeImageToStream (image, stream);
     std::printf ("wrote %s (%d x %d)\n", out.getFullPathName().toRawUTF8(), image.getWidth(), image.getHeight());
     editor.reset();
+    if (browserShot)
+        tempData.deleteRecursively();
     return 0;
 }

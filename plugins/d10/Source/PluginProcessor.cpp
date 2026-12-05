@@ -651,6 +651,37 @@ void D10Processor::readUserBanks (const std::vector<sx::Bytes>& messages)
     for (int n = 0; n < 128; ++n)
         userPatches[(size_t) n].known = sx::collectBlock (messages, sx::patchMemory + n * d10::patchBytes,
                                                           userPatches[(size_t) n].patch.data(), d10::patchBytes);
+    for (int n = 0; n < 128; ++n)
+        userTimbres[(size_t) n].known = sx::collectBlock (messages, sx::timbreMemory + n * 8, userTimbres[(size_t) n].data.data(), 8);
+}
+
+void D10Processor::selectTimbre (int number)
+{
+    if (number < 0 || number > 127)
+        return;
+    if (! userTimbres[(size_t) number].known)
+    {
+        status ("Timbre " + juce::String (d10::memoryRef (number)) + ": press BACKUP once, so the editor knows the timbres");
+        return;
+    }
+    if (modeCached.load() != multi)
+    {
+        status ("Timbres play in Multi Timbral mode: switch the editor (and the D-10) to MULTI TIMBRAL");
+        return;
+    }
+    if (! isOutputOpen())
+    {
+        status ("No MIDI output: choose the port to the D-10");
+        return;
+    }
+    // Bytes 00-06 of the timbre temporary area of the part in edit; level and pan stay as they are.
+    const auto& d = userTimbres[(size_t) number].data;
+    queue (sx::dataSet (device(), sx::timbreTempBase + 0x10 * partCached.load(), d.data(), 7));
+    soundKnown = false;
+    regetAtMs = now() + 500.0;
+    status ("Timbre " + juce::String (d10::memoryRef (number)) + " sent to part " + juce::String (partCached.load() + 1)
+            + " (not written)");
+    sendChangeMessage();
 }
 
 void D10Processor::selectPatch (int number)

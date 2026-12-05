@@ -41,6 +41,22 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
 };
 
+// All the patches (Performance) and timbres (Multi Timbral) of the D-10, from the last backup.
+// A click sends one to the unit's temporary area (never to memory).
+class BrowserPanel : public juce::Component
+{
+public:
+    explicit BrowserPanel (D10Processor&);
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    std::function<void()> onClose;
+private:
+    D10Processor& proc;
+    int selPatch = -1, selTimbre = -1;
+    juce::Rectangle<int> patchArea() const, timbreArea() const, closeArea() const;
+    static juce::Rectangle<int> cell (juce::Rectangle<int> area, int n);
+};
+
 class D10Editor : public juce::AudioProcessorEditor,
                   private juce::ChangeListener,
                   private juce::Timer
@@ -76,6 +92,8 @@ private:
     D10LookAndFeel lnf;
 
     // toolbar
+    juce::TextButton browserButton { "BROWSER" };
+    BrowserPanel browser { proc };
     juce::TextButton getButton { "GET FROM UNIT" }, sendButton { "SEND TO UNIT" }, undoButton { "UNDO" },
                      loadButton { "LOAD .SYX" }, saveButton { "SAVE .SYX" }, backupButton { "BACKUP" }, writeButton { "WRITE..." };
     juce::ComboBox modeBox, partBox, outPort, inPort, unitBox;

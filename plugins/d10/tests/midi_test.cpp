@@ -252,6 +252,24 @@ int main()
         proc.applyIncomingForTest();
         drain();
         CHECK (! sent.empty() && sent[0] == sx::request (0x10, sx::toneTemp (0), 246));
+
+        // A timbre from the list goes to the timbre temporary area of the part in edit (Multi only).
+        sent.clear();
+        proc.selectTimbre (5);
+        drain();
+        CHECK (sent.empty());
+        proc.setMode (D10Processor::multi);
+        proc.setPart (2);
+        drain();
+        sent.clear();
+        proc.selectTimbre (5);
+        drain();
+        CHECK (! sent.empty() && sx::parse (sent[0]).address == sx::timbreTempBase + 0x20
+               && sx::parse (sent[0]).data.size() == 7);
+        proc.setMode (D10Processor::performance);
+        proc.setPart (0);
+        drain();
+        sent.clear();
     }
 
     // A bank from the net: tones in tone memory, as .syx and as a standard MIDI file.

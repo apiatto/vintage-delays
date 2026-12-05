@@ -105,6 +105,10 @@ public:
     struct UserPatch { bool known = false; d10::Patch patch {}; };
     const std::array<UserPatch, 128>& getUserPatches() const { return userPatches; }
     void selectPatch (int number);
+    // Timbres I-A11..I-B88 (Multi Timbral) from the last backup: 8 bytes, tone group/number and settings.
+    struct UserTimbre { bool known = false; std::array<uint8_t, 8> data {}; };
+    const std::array<UserTimbre, 128>& getUserTimbres() const { return userTimbres; }
+    void selectTimbre (int number);
     // A tone from anywhere (a bank file, the library): into the part in edit, sent if the sound is known.
     void loadTone (const d10::Tone&, const juce::String& label);
     // The tones of a .syx bank: tone memory i01-i64 (D-10/D-20/D-110 dumps, MT-32 timbre banks) or the
@@ -191,6 +195,7 @@ private:
     } backup;
     std::array<UserTone, 64> userTones {};
     std::array<UserPatch, 128> userPatches {};
+    std::array<UserTimbre, 128> userTimbres {};
     void readUserBanks (const std::vector<d10::sysex::Bytes>&);
 
     juce::CriticalSection queueLock;

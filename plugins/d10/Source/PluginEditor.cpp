@@ -195,6 +195,140 @@ void PgSlider::paint (juce::Graphics& g)
     g.drawText (slider.getTextFromValue (slider.getValue()), getLocalBounds().removeFromBottom (14), juce::Justification::centred, false);
 }
 
+
+//==============================================================================
+// Browser
+
+BrowserPanel::BrowserPanel (D10Processor& p) : proc (p) {}
+
+juce::Rectangle<int> BrowserPanel::closeArea() const { return { getWidth() - 40, 8, 28, 22 }; }
+
+juce::Rectangle<int> BrowserPanel::patchArea() const
+{
+    auto r = getLocalBounds().reduced (16, 10).withTrimmedTop (44);
+    return r.removeFromLeft (r.getWidth() / 2 - 10);
+}
+
+juce::Rectangle<int> BrowserPanel::timbreArea() const
+{
+    auto r = getLocalBounds().reduced (16, 10).withTrimmedTop (44);
+    return r.removeFromRight (r.getWidth() / 2 - 10);
+}
+
+// 128 cells: 4 columns of 32, A11..A88 then B11..B88.
+juce::Rectangle<int> BrowserPanel::cell (juce::Rectangle<int> area, int n)
+{
+    const int cw = area.getWidth() / 4, ch = area.getHeight() / 32;
+    return { area.getX() + (n / 32) * cw, area.getY() + (n % 32) * ch, cw, ch };
+}
+
+void BrowserPanel::paint (juce::Graphics& g)
+{
+    g.fillAll (juce::Colour (0xff141518));
+    g.setColour (line);
+    g.drawRect (getLocalBounds(), 1);
+    g.setColour (text);
+    g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+    g.drawText ("BROWSER  -  click: sent to the temporary area of the D-10 (nothing is written)", 16, 8, getWidth() - 80, 22,
+                juce::Justification::centredLeft, false);
+    g.drawText ("X", closeArea(), juce::Justification::centred, false);
+    g.setColour (line);
+    g.drawRect (closeArea(), 1);
+
+    const bool perf = proc.getMode() == D10Processor::performance;
+    const auto& patches = proc.getUserPatches();
+    const auto& timbres = proc.getUserTimbres();
+    const auto& tones = proc.getUserTones();
+    auto heading = [&g] (juce::Rectangle<int> a, const juce::String& t, bool active)
+    {
+        g.setColour (active ? lcd : dim);
+        g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+        g.drawText (t, a.withY (a.getY() - 18).withHeight (16), juce::Justification::centredLeft, false);
+    };
+    heading (patchArea(), "PERFORMANCE PATCHES" + juce::String (perf ? "" : "  (switch to PERFORMANCE to play them)"), perf);
+    heading (timbreArea(), "MULTI TIMBRAL TIMBRES  -  to the part in edit" + juce::String (perf ? "  (switch to MULTI TIMBRAL)" : ""), ! perf);
+
+    auto toneLabel = [&tones] (int group, int number) -> juce::String
+    {
+        juce::String s (d10::toneRef (group, number));
+        if (group < 2)
+            s << " " << d10::presetToneName (group, number);
+        else if (group == 2 && tones[(size_t) number].known)
+            s << " " << juce::String (d10::toneName (tones[(size_t) number].tone)).trim();
+        return s;
+    };
+    g.setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 11.0f, juce::Font::plain));
+    for (int n = 0; n < 128; ++n)
+    {
+        for (int side = 0; side < 2; ++side)
+        {
+            const auto r = cell (side == 0 ? patchArea() : timbreArea(), n).reduced (2, 1);
+            const bool sel = n == (side == 0 ? selPatch : selTimbre);
+            if (sel)
+            {
+                g.setColour (juce::Colour (0xff3a3b40));
+                g.fillRect (r);
+            }
+            if (n % 8 == 0 && n > 0 && n % 32 != 0)
+            {
+                g.setColour (juce::Colour (0xff2a2b2e));
+                g.drawHorizontalLine (r.getY() - 1, (float) r.getX(), (float) r.getRight());
+            }
+            juce::String label (d10::memoryRef (n));
+            bool known = false;
+            if (side == 0 && patches[(size_t) n].known)
+            {
+                known = true;
+                label << " " << juce::String (d10::patchName (patches[(size_t) n].patch)).trim();
+            }
+            else if (side == 1 && timbres[(size_t) n].known)
+            {
+                known = true;
+                const auto& d = timbres[(size_t) n].data;
+                label << " " << toneLabel (d[0] & 3, d[1] & 63);
+            }
+            const bool active = (side == 0) == perf;
+            g.setColour (! known ? dim.withAlpha (0.5f) : (sel ? juce::Colours::white : (active ? juce::Colour (0xffcfcfca) : dim)));
+            g.drawText (label, r.withTrimmedLeft (4), juce::Justification::centredLeft, true);
+        }
+    }
+    if (! patches[0].known)
+    {
+        g.setColour (lcd);
+        g.setFont (juce::FontOptions (14.0f, juce::Font::bold));
+        g.drawText ("Press BACKUP once: the list comes from the backup of the D-10", getLocalBounds().withTrimmedTop (getHeight() / 2 - 20).withHeight (40),
+                    juce::Justification::centred, false);
+    }
+}
+
+void BrowserPanel::mouseDown (const juce::MouseEvent& e)
+{
+    const auto pos = e.getPosition();
+    if (closeArea().contains (pos))
+    {
+        if (onClose != nullptr)
+            onClose();
+        return;
+    }
+    for (int n = 0; n < 128; ++n)
+    {
+        if (cell (patchArea(), n).contains (pos))
+        {
+            selPatch = n;
+            proc.selectPatch (n);
+            repaint();
+            return;
+        }
+        if (cell (timbreArea(), n).contains (pos))
+        {
+            selTimbre = n;
+            proc.selectTimbre (n);
+            repaint();
+            return;
+        }
+    }
+}
+
 //==============================================================================
 
 namespace
@@ -265,8 +399,24 @@ D10Editor::D10Editor (D10Processor& p) : AudioProcessorEditor (&p), proc (p)
     setLookAndFeel (&lnf);
 
     // Toolbar
-    for (auto* b : { &getButton, &sendButton, &undoButton, &loadButton, &saveButton, &backupButton, &writeButton })
+    for (auto* b : { &browserButton, &getButton, &sendButton, &undoButton, &loadButton, &saveButton, &backupButton, &writeButton })
         addAndMakeVisible (*b);
+    browserButton.setColour (juce::TextButton::textColourOnId, juce::Colour (0xff1a1a1c));
+    browserButton.onClick = [this]
+    {
+        browser.setVisible (! browser.isVisible());
+        browserButton.setToggleState (browser.isVisible(), juce::dontSendNotification);
+        if (browser.isVisible())
+            browser.toFront (false);
+        repaint();
+    };
+    browser.onClose = [this]
+    {
+        browser.setVisible (false);
+        browserButton.setToggleState (false, juce::dontSendNotification);
+        repaint();
+    };
+    addChildComponent (browser);
     writeButton.getProperties().set ("kind", "hot");
     getButton.onClick = [this] { proc.requestGet(); };
     sendButton.onClick = [this] { proc.sendToUnit(); };
@@ -687,6 +837,8 @@ void D10Editor::changeListenerCallback (juce::ChangeBroadcaster*)
     const auto s = proc.takeStatus();
     if (s.isNotEmpty())
         statusLabel.setText (s, juce::dontSendNotification);
+    if (browser.isVisible())
+        browser.repaint();
     if (! nameEditor.hasKeyboardFocus (true))
         nameEditor.setText (proc.getToneName(), juce::dontSendNotification);
     modeBox.setSelectedItemIndex (proc.getMode(), juce::dontSendNotification);
@@ -744,9 +896,9 @@ void D10Editor::resized()
     auto r = getLocalBounds();
     r.removeFromTop (178);
     auto bar = r.removeFromTop (44).reduced (12, 8);
-    for (auto* b : { &getButton, &sendButton, &undoButton, &loadButton, &saveButton, &backupButton, &writeButton })
+    for (auto* b : { &browserButton, &getButton, &sendButton, &undoButton, &loadButton, &saveButton, &backupButton, &writeButton })
     {
-        b->setBounds (bar.removeFromLeft (b == &undoButton ? 62 : (b == &writeButton ? 86 : 104)));
+        b->setBounds (bar.removeFromLeft (b == &undoButton ? 56 : (b == &writeButton ? 80 : (b == &getButton || b == &sendButton ? 100 : 82))));
         bar.removeFromLeft (6);
     }
     unitBox.setBounds (bar.removeFromRight (100));
@@ -801,6 +953,7 @@ void D10Editor::resized()
     pgLcd = juce::Rectangle<int> (pgBand.getX() + 14, pgBand.getY() + 10, 380, 54);
     main.removeFromTop (6);
     pgArea = main;
+    browser.setBounds (pgBand.getUnion (pgArea));
     pgColW = main.getWidth() / 23;
     pgRowH = main.getHeight() / 3;
     const int gridX = main.getRight() - pgColW * 23;
@@ -1266,11 +1419,14 @@ void D10Editor::paintOverChildren (juce::Graphics& g)
         g.setColour (on ? red : juce::Colour (0xff3a1210));
         g.fillEllipse ((float) b.getRight() - 12.0f, (float) b.getCentreY() - 3.0f, 6.0f, 6.0f);
     };
-    for (int i = 0; i < 4; ++i)
-        led (partialSelect[(size_t) i].getBounds(), i == partial);
-    led (muteButton.getBounds(), (tone[d10::common::mute] >> partial) & 1);
-    led (upperButton.getBounds(), perf && proc.getPart() == 0);
-    led (lowerButton.getBounds(), perf && proc.getPart() == 1);
+    if (! browser.isVisible())   // the programmer is under the browser window
+    {
+        for (int i = 0; i < 4; ++i)
+            led (partialSelect[(size_t) i].getBounds(), i == partial);
+        led (muteButton.getBounds(), (tone[d10::common::mute] >> partial) & 1);
+        led (upperButton.getBounds(), perf && proc.getPart() == 0);
+        led (lowerButton.getBounds(), perf && proc.getPart() == 1);
+    }
 
     // MIDI activity lamps in the toolbar.
     auto lamp = [&g] (float x, bool on, const juce::String& t)
