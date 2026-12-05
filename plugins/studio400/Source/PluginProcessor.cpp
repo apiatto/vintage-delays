@@ -144,7 +144,7 @@ void Studio400Processor::setInputPort (const juce::String& identifier)
 }
 
 bool Studio400Processor::isOutputOpen() const { return midiOut != nullptr || testSink != nullptr; }
-bool Studio400Processor::isInputOpen() const { return midiIn != nullptr; }
+bool Studio400Processor::isInputOpen() const { return midiIn != nullptr || testSink != nullptr; }
 
 // Plug-in validators load the plug-in and exercise it: with the hardware ports open that could send
 // SysEx to the unit, so under a validator no port is ever opened.
@@ -434,6 +434,7 @@ void Studio400Processor::pressKey (uint8_t code)
 
 juce::File Studio400Processor::getDataFolder() const
 {
+    if (dataFolderForTest != juce::File()) return dataFolderForTest;
     return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Studio 400 Editor");
 }
 
@@ -537,7 +538,12 @@ void Studio400Processor::timerCallback()
     }
     if (backup.active && now - backup.startedMs > backupTimeoutMs)
         finishBackupIfComplete (true);
-    if (import.active && now - import.stepStartedMs > 6000.0)
+    if (import.active && import.tries < 3 && now - import.stepStartedMs > 2500.0 * (import.tries + 1))
+    {
+        ++import.tries;   // no values yet: ask again
+        requestGet();
+    }
+    if (import.active && now - import.stepStartedMs > 10000.0)
     {
         ++import.done;   // no answer for this program: skip it
         if (import.current < import.last) importStep (import.current + 1);
@@ -915,8 +921,11 @@ void Studio400Processor::startImport (int from, int to, int bank)
 void Studio400Processor::importStep (int number)
 {
     import.current = number;
+    import.tries = 0;
     import.stepStartedMs = juce::Time::getMillisecondCounterHiRes();
     selectProgram (import.bank, number);
+    // The unit shows "Loading..." for a moment after a program change and may not answer yet: ask later.
+    regetAtMs = import.stepStartedMs + 1000.0;
     status ("Import: " + juce::String (import.bank == 1 ? "Factory " : "User ") + juce::String (number + 1) + " (" + juce::String (import.done + 1) + " of " + juce::String (getImportTotal()) + ")");
 }
 

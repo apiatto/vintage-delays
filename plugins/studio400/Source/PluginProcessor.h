@@ -86,6 +86,7 @@ public:
     void pressKey (uint8_t code);                           // 54h: a front-panel button
     void requestBackup();                                   // 49h + 11h + 13h, written to a dated folder
     juce::File getDataFolder() const;
+    void setDataFolderForTest (const juce::File& f) { dataFolderForTest = f; }
 
     // The Mac library: a program file holds the module list (26h) and the values (24h), as the unit sends them.
     juce::File getProgramsFolder() const { return getDataFolder().getChildFile ("Programs"); }
@@ -175,7 +176,7 @@ private:
     Get get = Get::idle;
     double getStartedMs = 0.0, regetAtMs = 0.0;
 
-    struct Import { bool active = false; int bank = 0, first = 0, last = -1, current = -1, done = 0, saved = 0, returnBank = -1, returnNumber = -1;
+    struct Import { bool active = false; int tries = 0, bank = 0, first = 0, last = -1, current = -1, done = 0, saved = 0, returnBank = -1, returnNumber = -1;
                     double stepStartedMs = 0.0; juce::File folder, restoreFile; };
     Import import;
     void importStep (int number);
@@ -186,6 +187,7 @@ private:
 
     struct Backup { bool active = false; double startedMs = 0.0; juce::MemoryBlock bulk, utilities, levels; };
     Backup backup;
+    juce::File dataFolderForTest;
 
     juce::CriticalSection queueLock;
     std::deque<s400::sysex::Bytes> outQueue;
