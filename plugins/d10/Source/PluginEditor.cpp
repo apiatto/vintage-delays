@@ -394,7 +394,7 @@ juce::String toneItem (int group, int number)
 
 } // namespace
 
-D10Editor::D10Editor (D10Processor& p) : AudioProcessorEditor (&p), proc (p)
+D10Panel::D10Panel (D10Processor& p) : proc (p)
 {
     setLookAndFeel (&lnf);
 
@@ -571,23 +571,23 @@ D10Editor::D10Editor (D10Processor& p) : AudioProcessorEditor (&p), proc (p)
     startTimerHz (15);
 }
 
-D10Editor::~D10Editor()
+D10Panel::~D10Panel()
 {
     proc.removeChangeListener (this);
     library.setModel (nullptr);
     setLookAndFeel (nullptr);
 }
 
-int D10Editor::param (const juce::String& id) const
+int D10Panel::param (const juce::String& id) const
 {
     if (auto* v = proc.apvts.getRawParameterValue (id))
         return juce::roundToInt (v->load());
     return 0;
 }
 
-int D10Editor::partialParam (int field) const { return param (D10Processor::partialId (partial, field)); }
+int D10Panel::partialParam (int field) const { return param (D10Processor::partialId (partial, field)); }
 
-void D10Editor::selectPartial (int p)
+void D10Panel::selectPartial (int p)
 {
     partial = juce::jlimit (0, 3, p);
     if (faders.size() < numSpots)
@@ -599,7 +599,7 @@ void D10Editor::selectPartial (int p)
     repaint();
 }
 
-void D10Editor::touched (int spot)
+void D10Panel::touched (int spot)
 {
     if (lastSpot != spot)
     {
@@ -608,7 +608,7 @@ void D10Editor::touched (int spot)
     }
 }
 
-void D10Editor::refreshPcmList()
+void D10Panel::refreshPcmList()
 {
     const int bank = (partialParam (d10::findPartialField (pp::waveform)) >> 1) & 1;
     if (bank == lastPcmBank)
@@ -621,7 +621,7 @@ void D10Editor::refreshPcmList()
     pcmAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, D10Processor::partialId (partial, d10::findPartialField (pp::pcmWave)), pcmBox);
 }
 
-void D10Editor::refreshPorts()
+void D10Panel::refreshPorts()
 {
     auto fill = [] (juce::ComboBox& box, const juce::Array<juce::MidiDeviceInfo>& devices, const juce::String& current, const juce::String& prefix)
     {
@@ -647,7 +647,7 @@ void D10Editor::refreshPorts()
     fill (inPort, inDevices, proc.getInputPortName(), "IN: ");
 }
 
-void D10Editor::refreshPatch()
+void D10Panel::refreshPatch()
 {
     const juce::ScopedValueSetter<bool> svs (updatingPatch, true);
     const bool perf = proc.getMode() == D10Processor::performance;
@@ -669,7 +669,7 @@ void D10Editor::refreshPatch()
         c->setEnabled (known);
 }
 
-void D10Editor::refreshLibrary()
+void D10Panel::refreshLibrary()
 {
     juce::String signature;
     const auto& user = proc.getUserTones();
@@ -757,7 +757,7 @@ void D10Editor::refreshLibrary()
     library.repaint();
 }
 
-void D10Editor::LibraryModel::paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected)
+void D10Panel::LibraryModel::paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected)
 {
     if (row < 0 || row >= rows.size())
         return;
@@ -779,7 +779,7 @@ void D10Editor::LibraryModel::paintListBoxItem (int row, juce::Graphics& g, int 
     g.drawText (s, 8, 0, w - 10, h, juce::Justification::centredLeft, true);
 }
 
-void D10Editor::LibraryModel::listBoxItemDoubleClicked (int row, const juce::MouseEvent&)
+void D10Panel::LibraryModel::listBoxItemDoubleClicked (int row, const juce::MouseEvent&)
 {
     if (row < 0 || row >= rows.size() || owner == nullptr)
         return;
@@ -802,7 +802,7 @@ void D10Editor::LibraryModel::listBoxItemDoubleClicked (int row, const juce::Mou
         owner->proc.loadSyx (files[row]);
 }
 
-void D10Editor::showWriteDialog()
+void D10Panel::showWriteDialog()
 {
     auto* w = new juce::AlertWindow ("WRITE", "The D-10 stores the tone in edit (or the patch) in its internal memory.\n"
                                               "The slot is read first and kept in Documents/D-10 Editor/Before write.\n"
@@ -832,7 +832,7 @@ void D10Editor::showWriteDialog()
     }), true);
 }
 
-void D10Editor::changeListenerCallback (juce::ChangeBroadcaster*)
+void D10Panel::changeListenerCallback (juce::ChangeBroadcaster*)
 {
     const auto s = proc.takeStatus();
     if (s.isNotEmpty())
@@ -857,7 +857,7 @@ void D10Editor::changeListenerCallback (juce::ChangeBroadcaster*)
     repaint();
 }
 
-void D10Editor::timerCallback()
+void D10Panel::timerCallback()
 {
     refreshPcmList();
     if (--portRefreshCountdown <= 0)
@@ -889,7 +889,7 @@ void D10Editor::timerCallback()
 //==============================================================================
 // Layout
 
-void D10Editor::resized()
+void D10Panel::resized()
 {
     if (faders.isEmpty())
         return;
@@ -976,7 +976,7 @@ void D10Editor::resized()
 //==============================================================================
 // Painting
 
-void D10Editor::paintProgrammer (juce::Graphics& g)
+void D10Panel::paintProgrammer (juce::Graphics& g)
 {
     const juce::Colour ink { 0xffeeeee8 }, body { 0xff121213 };
     const auto tone = proc.getTone();
@@ -1094,7 +1094,7 @@ void D10Editor::paintProgrammer (juce::Graphics& g)
 
 }
 
-void D10Editor::paintStructure (juce::Graphics& g, juce::Rectangle<float> r, int value)
+void D10Panel::paintStructure (juce::Graphics& g, juce::Rectangle<float> r, int value)
 {
     const auto s = d10::structure (value);
     const auto a = juce::Colour (s.firstPcm ? pcm : synth), b = juce::Colour (s.secondPcm ? pcm : synth);
@@ -1133,7 +1133,7 @@ void D10Editor::paintStructure (juce::Graphics& g, juce::Rectangle<float> r, int
     }
 }
 
-void D10Editor::paintFront (juce::Graphics& g, juce::Rectangle<int> area)
+void D10Panel::paintFront (juce::Graphics& g, juce::Rectangle<int> area)
 {
     g.setGradientFill (juce::ColourGradient (juce::Colour (0xff27282b), 0, (float) area.getY(), juce::Colour (0xff19191b), 0, (float) area.getBottom(), false));
     g.fillRect (area);
@@ -1308,7 +1308,7 @@ void D10Editor::paintFront (juce::Graphics& g, juce::Rectangle<int> area)
     g.drawLine (lfo.getCentreX(), lfo.getBottom(), lfo.getCentreX(), d.getY() + 30, 1.2f);
 }
 
-void D10Editor::mouseDown (const juce::MouseEvent& e)
+void D10Panel::mouseDown (const juce::MouseEvent& e)
 {
     const auto pos = e.position;
     for (const auto& [area, id] : frontKeys)
@@ -1331,7 +1331,7 @@ void D10Editor::mouseDown (const juce::MouseEvent& e)
     }
 }
 
-void D10Editor::paint (juce::Graphics& g)
+void D10Panel::paint (juce::Graphics& g)
 {
     g.fillAll (panel);
     paintFront (g, getLocalBounds().removeFromTop (178));
@@ -1409,7 +1409,7 @@ void D10Editor::paint (juce::Graphics& g)
     g.fillRect (getLocalBounds().removeFromBottom (26));
 }
 
-void D10Editor::paintOverChildren (juce::Graphics& g)
+void D10Panel::paintOverChildren (juce::Graphics& g)
 {
     const auto tone = proc.getTone();
     const bool perf = proc.getMode() == D10Processor::performance;
@@ -1440,4 +1440,29 @@ void D10Editor::paintOverChildren (juce::Graphics& g)
     const float lx = (float) modeBox.getX() - 80;
     lamp (lx, proc.midiInActivity.exchange (false), "IN");
     lamp (lx + 38, proc.midiOutActivity.exchange (false), "OUT");
+}
+
+//==============================================================================
+D10Editor::D10Editor (D10Processor& p) : AudioProcessorEditor (&p), panel (p)
+{
+    addAndMakeVisible (panel);
+    panel.setBounds (0, 0, D10Panel::designWidth, D10Panel::designHeight);
+    const double aspect = (double) D10Panel::designWidth / D10Panel::designHeight;
+    setResizable (true, true);
+    if (auto* c = getConstrainer())
+    {
+        c->setFixedAspectRatio (aspect);
+        c->setSizeLimits (1000, juce::roundToInt (1000 / aspect), 2400, juce::roundToInt (2400 / aspect));
+    }
+    const int w = juce::jlimit (1000, 2400, p.getEditorWidth());
+    setSize (w, juce::roundToInt (w / aspect));
+}
+
+void D10Editor::paint (juce::Graphics& g) { g.fillAll (juce::Colours::black); }
+
+void D10Editor::resized()
+{
+    panel.setTransform (juce::AffineTransform::scale ((float) getWidth() / (float) D10Panel::designWidth));
+    if (auto* p = dynamic_cast<D10Processor*> (getAudioProcessor()))
+        p->setEditorWidth (getWidth());
 }

@@ -90,6 +90,9 @@ public:
     void writeTone (int slot);            // i01-i64: reads the slot first and keeps a copy, then Write Request
     void writePatch (int number);         // A11-B88, Performance mode only
     void requestBackup();
+    // Last width of the editor window, kept between sessions.
+    int getEditorWidth() { return appProperties.getUserSettings()->getIntValue ("editorWidth", 1480); }
+    void setEditorWidth (int w) { appProperties.getUserSettings()->setValue ("editorWidth", w); }
     bool loadSyx (const juce::File&);
     bool saveSyx (const juce::File&) const;
     juce::File getDataFolder() const;

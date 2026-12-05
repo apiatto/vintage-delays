@@ -72,9 +72,20 @@ int main (int argc, char** argv)
     }
     std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());
     if (browserShot)
-        for (auto* c : editor->getChildren())
-            if (auto* b = dynamic_cast<juce::Button*> (c); b != nullptr && b->getButtonText() == "BROWSER")
-                b->triggerClick();
+    {
+        std::function<void (juce::Component&)> click = [&click] (juce::Component& parent)
+        {
+            for (auto* c : parent.getChildren())
+            {
+                if (auto* b = dynamic_cast<juce::Button*> (c); b != nullptr && b->getButtonText() == "BROWSER")
+                    b->triggerClick();
+                click (*c);
+            }
+        };
+        click (*editor);
+    }
+    if (argc > 3)
+        editor->setSize (juce::String (argv[3]).getIntValue(), juce::roundToInt (juce::String (argv[3]).getIntValue() * 950.0 / 1480.0));
     juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
     const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);
     out.deleteFile();

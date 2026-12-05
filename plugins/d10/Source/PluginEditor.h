@@ -57,15 +57,15 @@ private:
     static juce::Rectangle<int> cell (juce::Rectangle<int> area, int n);
 };
 
-class D10Editor : public juce::AudioProcessorEditor,
+class D10Panel : public juce::Component,
                   private juce::ChangeListener,
                   private juce::Timer
 {
 public:
     static constexpr int designWidth = 1480, designHeight = 950;
 
-    explicit D10Editor (D10Processor&);
-    ~D10Editor() override;
+    explicit D10Panel (D10Processor&);
+    ~D10Panel() override;
 
     void paint (juce::Graphics&) override;
     void paintOverChildren (juce::Graphics&) override;
@@ -116,7 +116,7 @@ private:
     juce::ListBox library;
     struct LibraryModel : juce::ListBoxModel
     {
-        D10Editor* owner = nullptr;
+        D10Panel* owner = nullptr;
         juce::StringArray rows;
         std::vector<int> slots;            // user tone slot, or -1
         juce::Array<juce::File> files;     // for file rows
@@ -148,6 +148,21 @@ private:
     int lastPcmBank = -1;
 
     std::unique_ptr<juce::FileChooser> chooser;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (D10Panel)
+};
+
+// The plugin window: holds the panel at its design size and scales it, so the window can be resized
+// (corner drag, fixed proportions), as in the MKS-70 editor.
+class D10Editor : public juce::AudioProcessorEditor
+{
+public:
+    explicit D10Editor (D10Processor&);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+private:
+    D10Panel panel;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (D10Editor)
 };
