@@ -103,6 +103,15 @@ ParamKnob::ParamKnob()
     knob.setPopupMenuEnabled (false);
     knob.setTooltip ("Drag to change. Right-click: control this parameter from Logic (Auto 1-8)");
     addAndMakeVisible (knob);
+    list.onChange = [this] { if (list.getSelectedId() > 0) knob.setValue (list.getSelectedId() - 1 + knob.getMinimum(), juce::sendNotificationSync); };
+    addChildComponent (list);
+}
+
+bool ParamKnob::isListKind (s400::ValueKind kind)
+{
+    using K = s400::ValueKind;
+    return kind == K::inMode || kind == K::outMode || kind == K::xoverType || kind == K::lpfType || kind == K::gateType || kind == K::reverbType
+        || kind == K::wave || kind == K::lfoSelect;
 }
 
 void ParamKnob::set (const juce::String& n, int value, s400::ValueKind k, int maxValue, int slot)
@@ -115,10 +124,27 @@ void ParamKnob::set (const juce::String& n, int value, s400::ValueKind k, int ma
     if ((int) knob.getMinimum() != r.lo || (int) knob.getMaximum() != r.hi)
         knob.setRange (r.lo, r.hi, 1.0);
     knob.setValue (value, juce::dontSendNotification);
+    const bool showList = isList();
+    knob.setVisible (! showList);
+    list.setVisible (showList);
+    if (showList)
+    {
+        if (list.getNumItems() != r.hi - r.lo + 1)
+        {
+            list.clear (juce::dontSendNotification);
+            for (int v = r.lo; v <= r.hi; ++v)
+                list.addItem (s400::formatValue (k, v), v - r.lo + 1);
+        }
+        list.setSelectedId (value - r.lo + 1, juce::dontSendNotification);
+    }
     repaint();
 }
 
-void ParamKnob::resized() { knob.setBounds ((getWidth() - 58) / 2, 2, 58, 58); }
+void ParamKnob::resized()
+{
+    knob.setBounds ((getWidth() - 58) / 2, 2, 58, 58);
+    list.setBounds (2, 18, getWidth() - 4, 26);
+}
 
 void ParamKnob::paint (juce::Graphics& g)
 {
@@ -136,6 +162,7 @@ void ParamKnob::paint (juce::Graphics& g)
     g.setColour (label);
     g.setFont (juce::FontOptions (12.5f));
     g.drawFittedText (name, 2, 60, getWidth() - 4, 28, juce::Justification::centredTop, 2, 0.85f);
+    if (isList()) return;   // the list shows the value
     g.setColour (autoSlot >= 0 ? amber : green);
     g.setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 15.0f, juce::Font::bold));
     g.drawText (juce::String (s400::formatValue (kind, (int) knob.getValue())), 0, 88, getWidth(), 18, juce::Justification::centred);
@@ -288,8 +315,6 @@ Studio400Editor::Studio400Editor (Studio400Processor& p) : AudioProcessorEditor 
         // Loads the library preset on the unit (edit buffer only), then reads every value back.
         proc.setValue (selectedModule, 2, idx);
         statusLabel.setText ("Default " + defaultBox.getText() + " sent: reading the values back", juce::dontSendNotification);
-        juce::Component::SafePointer<Studio400Editor> safe (this);
-        juce::Timer::callAfterDelay (400, [safe] { if (safe != nullptr) safe->proc.requestGet(); });
     };
     defaultBox.setTooltip ("Library preset of this effect (page 1, Default on the unit). Custom = edited. Not stored on the unit");
     addAndMakeVisible (defaultBox);
@@ -646,7 +671,7 @@ void Studio400Editor::resized()
 
     // group cards, flowing left to right
     const int areaW = viewport.getWidth() - 12, gap = 10;
-    const int perRow = juce::jmax (1, (areaW - 16) / ParamKnob::cellW);
+    const int maxRowW = juce::jmax (ParamKnob::cellW * 2, areaW - 16);
     groupArea.cards.clear();
     int x = 0, y = 0, rowH = 0;
     size_t i = 0;
@@ -655,14 +680,22 @@ void Studio400Editor::resized()
         const auto g = shownParams[i].group;
         size_t end = i;
         while (end < shownParams.size() && shownParams[end].group == g) ++end;
-        const int n = (int) (end - i);
-        const int cols = juce::jmin (n, perRow), rows = (n + perRow - 1) / perRow;
-        const int w = 16 + cols * ParamKnob::cellW, h = 32 + rows * ParamKnob::cellH;
+        // place items inside the card: list values (names) take two cells
+        std::vector<juce::Rectangle<int>> cells;
+        int cx = 0, cy = 0, cardW = 0;
+        for (size_t k = i; k < end; ++k)
+        {
+            const int cw = ParamKnob::isListKind (proc.getKind (selectedModule, shownParams[k].number)) ? ParamKnob::cellW * 2 : ParamKnob::cellW;
+            if (cx > 0 && cx + cw > maxRowW) { cx = 0; cy += ParamKnob::cellH; }
+            cells.push_back ({ cx, cy, cw, ParamKnob::cellH });
+            cx += cw;
+            cardW = juce::jmax (cardW, cx);
+        }
+        const int w = 16 + cardW, h = 32 + cy + ParamKnob::cellH;
         if (x > 0 && x + w > areaW) { x = 0; y += rowH + gap; rowH = 0; }
         groupArea.cards.push_back ({ { x, y, w, h }, s400::groupTitle (g) });
-        for (int k = 0; k < n; ++k)
-            knobs[(int) (i + (size_t) k)]->setBounds (x + 8 + (k % perRow) * ParamKnob::cellW, y + 28 + (k / perRow) * ParamKnob::cellH,
-                                                    ParamKnob::cellW, ParamKnob::cellH);
+        for (size_t k = i; k < end; ++k)
+            knobs[(int) k]->setBounds (cells[k - i].translated (x + 8, y + 28));
         x += w + gap;
         rowH = juce::jmax (rowH, h);
         i = end;

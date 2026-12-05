@@ -296,7 +296,8 @@ void Studio400Processor::setValue (int module, int parameter, int value)
     else
         queue (sx::setParam (sysexChannel, module, offset, value));
     // A new effect type or default changes the module's whole parameter list: read it again.
-    if (m.isEffect() && (parameter == 1 || parameter == 2))
+    // The In Mode also changes the module's ID (06 = 0A/5A, 08 = 0A/5F, seen 5/12).
+    if ((m.isEffect() && (parameter == 1 || parameter == 2)) || (m.classId >= 0x07 && m.classId <= 0x0a))
         regetAtMs = juce::Time::getMillisecondCounterHiRes() + 400.0;
 }
 

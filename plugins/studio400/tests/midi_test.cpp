@@ -107,6 +107,8 @@ int main()
         CHECK (s400::formatValue (s400::kindIn (gated, 6, 12), 2) == "Decay Lin");
         CHECK (s400::kindIn (s400::findFx (0x0a), 6, 12) == s400::ValueKind::reverbType);
         CHECK (s400::defaultName (0x0c, 0) == "BrightHall" && s400::defaultName (0x15, 0) == "PingPong1" && s400::defaultName (0x0c, 0xff) == "Custom");
+        CHECK (s400::formatValue (s400::ValueKind::inMode, 6) == "7 Quad Mono" && s400::formatValue (s400::ValueKind::inMode, 8) == "9 Dual Stereo2");
+        CHECK (s400::formatValue (s400::ValueKind::outMode, 3) == "4 Stereo" && s400::formatValue (s400::ValueKind::outMode, 7) == "8 Dual Stereo1");
         CHECK (s400::formatValue (s400::kindIn (dly, 11, 16), proc.getValue (2, 11)) == "75%");
         CHECK (s400::formatValue (s400::kindIn (proc.getModules()[0].fx(), 8, 25), proc.getValue (0, 8)) == "7");
         CHECK (s400::formatValue (s400::kindIn (proc.getModules()[0].fx(), 0, 25), proc.getValue (0, 0)) == "On");

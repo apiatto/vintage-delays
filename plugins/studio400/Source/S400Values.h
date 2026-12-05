@@ -73,15 +73,15 @@ inline ValueRange rangeOf (ValueKind k)
         case ValueKind::xoverType:
         case ValueKind::lpfType:  return { 0, 1 };
         case ValueKind::freq:     return { 0, numFreqs - 1 };
+        case ValueKind::inMode:   return { 0, 8 };
         case ValueKind::gateType:   return { 0, 11 };
         case ValueKind::reverbType: return { 0, 9 };
         case ValueKind::lowPass:    return { 0, numFreqs - 7 };
         case ValueKind::gateTime:   return { 0, 19 };
         case ValueKind::plusOne:
         case ValueKind::defaultType:
+        case ValueKind::outMode:    return { 0, 8 };
         case ValueKind::modifier:
-        case ValueKind::inMode:
-        case ValueKind::outMode:
         case ValueKind::wave:
         case ValueKind::lfoSelect:
         case ValueKind::raw:      break;
@@ -98,8 +98,20 @@ inline std::string formatValue (ValueKind k, int raw)
         case ValueKind::plusOne:  return std::to_string (raw + 1);
         case ValueKind::onOff:    return raw ? "On" : "Off";
         case ValueKind::ms16:     return std::to_string (raw) + " ms";
-        case ValueKind::inMode:   return raw == 6 ? "7 Quad Mono" : std::to_string (raw + 1);    // 6 = "Quad Mono" (seen 5/12)
-        case ValueKind::outMode:  return raw == 3 ? "4 Stereo" : std::to_string (raw + 1);       // 3 = "Stereo" (seen 5/12)
+        case ValueKind::inMode:
+        {
+            // Read on the unit's display 5/12 (display number = raw + 1).
+            static const char* m[] = { "Mono", "Dual Mono1", "Dual Mono2", "Stereo", "Mono/Stereo", "Stereo/Mono", "Quad Mono",
+                                       "Stereo/2Mono", "Dual Stereo2" };
+            return raw >= 0 && raw < 9 ? std::to_string (raw + 1) + " " + m[raw] : std::to_string (raw + 1);
+        }
+        case ValueKind::outMode:
+        {
+            // Read on the unit's display 5/12 (display number = raw + 1); no "Stereo/Mono" here.
+            static const char* m[] = { "Mono", "Dual Mono1", "Dual Mono2", "Stereo", "Mono/Stereo", "Quad Mono",
+                                       "Stereo/2Mono", "Dual Stereo1", "Dual Stereo2" };
+            return raw >= 0 && raw < 9 ? std::to_string (raw + 1) + " " + m[raw] : std::to_string (raw + 1);
+        }
         case ValueKind::xoverType: return raw == 0 ? "LP" : raw == 1 ? "HP" : std::to_string (raw);
         case ValueKind::lpfType:   return raw == 0 ? "Pre" : raw == 1 ? "Post" : std::to_string (raw);   // order not verified yet
         case ValueKind::freq:      return raw >= 0 && raw < numFreqs ? freqNames[raw] : std::to_string (raw);

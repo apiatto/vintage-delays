@@ -36,6 +36,9 @@ public:
     std::function<void (int)> onChange;
     std::function<void()> onAssignMenu;   // right-click: assign to an automation slot
     juce::Slider knob;
+    juce::ComboBox list;   // shown instead of the knob for values that are a short list of names (In Mode, LP/HP...)
+    bool isList() const { return isListKind (kind); }
+    static bool isListKind (s400::ValueKind);
 private:
     juce::String name;
     s400::ValueKind kind = s400::ValueKind::raw;
