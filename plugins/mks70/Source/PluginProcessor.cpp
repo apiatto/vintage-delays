@@ -881,7 +881,7 @@ bool Mks70Processor::importSysex (const juce::MemoryBlock& data, juce::String& m
         const juce::ScopedLock sl (inLock);
         toneLibrary = std::move (bulkTones);
         toneLibrarySource = fileName.isNotEmpty() ? fileName : juce::String ("file");
-        message = "Bulk dump loaded: " + juce::String ((int) toneLibrary.size()) + " tones under PRESETS";
+        message = "This is a bulk dump: copy it into Documents/MKS-70 Editor to browse it under PRESETS";
         return true;
     }
     message = "No MKS-70 patch or tone found in the file";
