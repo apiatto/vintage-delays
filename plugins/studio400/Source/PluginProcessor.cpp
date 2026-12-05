@@ -296,6 +296,16 @@ int Studio400Processor::getValue (int module, int parameter) const
     return parameter >= 0 && parameter < (int) m.values.size() ? m.values[(size_t) parameter] : 0;
 }
 
+s400::ValueKind Studio400Processor::getKind (int module, int parameter) const
+{
+    if (module < 0 || module >= (int) modules.size())
+        return s400::ValueKind::raw;
+    const auto& m = modules[(size_t) module];
+    if (m.classId == 0x01)
+        return s400::ValueKind::modifier;
+    return s400::kindIn (m.fx(), parameter, m.values.size());
+}
+
 void Studio400Processor::selectProgram (int bank, int number)
 {
     bank = juce::jlimit (0, 1, bank);

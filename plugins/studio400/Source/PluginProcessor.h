@@ -78,7 +78,8 @@ public:
     bool isLayoutConfirmed() const { return layoutConfirmed; }   // the last 24h matched the documented layout
 
     void setValue (int module, int parameter, int value);   // the copy here and, with a port open, the unit
-    int getValue (int module, int parameter) const;         // by parameter number (Delay Time = two bytes)
+    int getValue (int module, int parameter) const;
+    s400::ValueKind getKind (int module, int parameter) const;         // by parameter number (Delay Time = two bytes)
     void requestGet();
     void selectProgram (int bank, int number);              // 1Fh, then the program's name (01h) and GET
     void requestUndo();                                     // 20h: the unit reloads the stored program

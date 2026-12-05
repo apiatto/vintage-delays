@@ -469,7 +469,7 @@ void Studio400Editor::refreshValues()
         {
             const int n = shownParams[i].number;
             knobs[(int) i]->set (shownParams[i].name, proc.getValue (selectedModule, n), n == selectedNumber,
-                                 s400::kindIn (m.fx(), n, m.values.size()), s400::maxDelayMs (m.fx()));
+                                 proc.getKind (selectedModule, n), s400::maxDelayMs (m.fx()));
         }
         if (m.isEffect())
             for (int i = 0; i < s400::numFxTypes; ++i)
@@ -691,11 +691,8 @@ void Studio400Editor::paintLcd (juce::Graphics& g, juce::Rectangle<float> r)
     {
         for (const auto& p : paramsOf (selectedModule))
             if (p.page == lcdPage) page.push_back (p);
-        if (info.isEmpty() || lcdPage > 1)
-        {
-            info.clear();
-            for (const auto& p : page) info += p.name.substring (0, 5) + " ";
-        }
+        // Top line: the module, as the unit shows "Fx:DualReverb"; the names go above each value.
+        info = "M" + juce::String (selectedModule + 1) + ":" + mods[(size_t) selectedModule].title();
     }
     g.setFont (juce::FontOptions (mono, 15.0f, juce::Font::bold));
     g.drawText (info.isEmpty() ? juce::String ("Studio 400 editor") : info.substring (0, 24), (int) r.getX() + 92, (int) r.getY() + 6, 340, 20, juce::Justification::left);
@@ -706,12 +703,14 @@ void Studio400Editor::paintLcd (juce::Graphics& g, juce::Rectangle<float> r)
         g.setFont (juce::FontOptions (mono, 9.0f, juce::Font::plain));
         g.drawText (juce::String (i + 1), x, (int) r.getY() + 30, 20, 10, juce::Justification::left);
         if (i < (int) page.size())
+            g.drawFittedText (page[(size_t) i].name, x + 10, (int) r.getY() + 28, 72, 12, juce::Justification::left, 1, 0.7f);
+        if (i < (int) page.size())
         {
             const int n = page[(size_t) i].number;
             const auto& mm = mods[(size_t) selectedModule];
             g.setFont (juce::FontOptions (mono, 19.0f, juce::Font::bold));
             const auto t = mm.values.empty() ? juce::String ("--")
-                         : juce::String (s400::formatValue (s400::kindIn (mm.fx(), n, mm.values.size()), proc.getValue (selectedModule, n)));
+                         : juce::String (s400::formatValue (proc.getKind (selectedModule, n), proc.getValue (selectedModule, n)));
             g.drawText (t, x, (int) r.getY() + 42, 80, 24, juce::Justification::left);
             if (lcdSlot == i + 1)
                 g.fillRect (x, (int) r.getY() + 66, 60, 2);
@@ -724,9 +723,9 @@ void Studio400Editor::paintLcd (juce::Graphics& g, juce::Rectangle<float> r)
     const int pages = mods.empty() ? 0 : juce::jmin (10, pagesOf (selectedModule));
     for (int i = 0; i < pages; ++i)
     {
-        const auto box = juce::Rectangle<float> (r.getX() + 38 + i * 11.0f, r.getBottom() - 17, 10, 11);
+        const auto box = juce::Rectangle<float> (r.getX() + 38 + i * 11.0f, r.getBottom() - 17, i == 9 ? 14.0f : 10.0f, 11);
         if (i + 1 == lcdPage) { g.fillRect (box); g.setColour (lcd); }
-        g.drawText (juce::String ((i + 1) % 10), box.toNearestInt(), juce::Justification::centred);
+        g.drawText (juce::String (i + 1), box.toNearestInt(), juce::Justification::centred);
         g.setColour (lcdInk);
     }
     int x = (int) r.getRight() - 12;

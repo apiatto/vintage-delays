@@ -14,7 +14,7 @@
 
 namespace s400
 {
-enum class ValueKind { raw, percent, signed99, plusOne, onOff, ms16 };
+enum class ValueKind { raw, percent, signed99, plusOne, onOff, ms16, defaultType, modifier };
 
 inline bool nameHas (const char* name, const char* part) { return std::string (name).find (part) != std::string::npos; }
 
@@ -29,6 +29,7 @@ inline ValueKind kindOf (const char* name)
         || (n.rfind ("Out", 0) == 0 && n != "Output") || nameHas (name, " Out") || (n.rfind ("Dly", 0) == 0 && n.size() == 4))
         return ValueKind::percent;
     if (n == "Dispersion") return ValueKind::plusOne;
+    if (n.rfind ("Default", 0) == 0) return ValueKind::defaultType;
     return ValueKind::raw;
 }
 
@@ -54,6 +55,8 @@ inline ValueRange rangeOf (ValueKind k)
         case ValueKind::onOff:    return { 0, 1 };
         case ValueKind::ms16:     return { 0, 2000 };
         case ValueKind::plusOne:
+        case ValueKind::defaultType:
+        case ValueKind::modifier:
         case ValueKind::raw:      break;
     }
     return { 0, 255 };
@@ -68,6 +71,8 @@ inline std::string formatValue (ValueKind k, int raw)
         case ValueKind::plusOne:  return std::to_string (raw + 1);
         case ValueKind::onOff:    return raw ? "On" : "Off";
         case ValueKind::ms16:     return std::to_string (raw) + " ms";
+        case ValueKind::modifier: return raw == 0xff ? "--" : std::to_string (raw);   // FF = not assigned
+        case ValueKind::defaultType: return raw == 0xff ? "Edited" : std::to_string (raw);   // FF after any edit (seen 5/12)
         case ValueKind::raw:      break;
     }
     return std::to_string (raw);
