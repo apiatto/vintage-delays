@@ -33,6 +33,18 @@ inline ValueKind kindOf (const char* name)
 }
 
 struct ValueRange { int lo, hi; };
+
+// The longest delay of a type, from its name ("Dual Dly(700ms)" = 700); 0 when the name has none.
+inline int maxDelayMs (const FxType* fx)
+{
+    if (fx == nullptr) return 0;
+    const std::string n (fx->name);
+    const auto end = n.find ("ms");
+    if (end == std::string::npos) return 0;
+    auto start = end;
+    while (start > 0 && n[start - 1] >= '0' && n[start - 1] <= '9') --start;
+    return start < end ? std::stoi (n.substr (start, end - start)) : 0;
+}
 inline ValueRange rangeOf (ValueKind k)
 {
     switch (k)

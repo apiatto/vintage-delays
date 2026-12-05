@@ -28,7 +28,7 @@ class ParamKnob : public juce::Component
 {
 public:
     ParamKnob();
-    void set (const juce::String& name, int value, bool selected, s400::ValueKind kind = s400::ValueKind::raw);
+    void set (const juce::String& name, int value, bool selected, s400::ValueKind kind = s400::ValueKind::raw, int maxValue = 0);
     void resized() override;
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
@@ -83,7 +83,8 @@ private:
     juce::TextButton userBank { "USER" }, factoryBank { "FACTORY" }, loadButton { "LOAD" };
     juce::Slider programNumber;
     juce::TextButton getButton { "GET" }, undoButton { "UNDO" }, compareButton { "COMPARE" }, backupButton { "BACKUP" },
-                     logButton { "SAVE LOG" };
+                     logButton { "SAVE LOG" }, saveButton { "SAVE" }, openButton { "OPEN" }, sendButton { "SEND" };
+    std::unique_ptr<juce::FileChooser> chooser;
     juce::Label statusLabel;
     juce::Array<juce::MidiDeviceInfo> outDevices, inDevices;
 

@@ -86,6 +86,12 @@ public:
     void requestBackup();                                   // 49h + 11h + 13h, written to a dated folder
     juce::File getDataFolder() const;
 
+    // The Mac library: a program file holds the module list (26h) and the values (24h), as the unit sends them.
+    juce::File getProgramsFolder() const { return getDataFolder().getChildFile ("Programs"); }
+    bool saveProgramFile (const juce::File&) const;
+    bool openProgramFile (const juce::File&);   // loads it here and, when the unit has the same effects, sends it
+    void sendAllValues();                       // every value to the unit's edit buffer (18h), nothing stored
+
     // Every SysEx received since the plug-in opened (or since the log was cleared).
     int getLogCount() const;
     bool saveLog (juce::File& written);
@@ -110,6 +116,7 @@ private:
     void queue (const s400::sysex::Bytes&, bool coalesce = true);
     void handle (const s400::sysex::Parsed&, const juce::MemoryBlock& raw);
     void status (const juce::String&);
+    std::vector<std::pair<int, int>> unitLayout;   // class and effect of each module, as the unit last reported
     static bool isHostedByValidator();
     void openPortsFromSettings();
     void rememberSettings();

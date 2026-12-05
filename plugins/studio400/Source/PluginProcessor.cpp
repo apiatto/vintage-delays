@@ -247,7 +247,9 @@ void Studio400Processor::setValue (int module, int parameter, int value)
     auto& m = modules[(size_t) module];
     const auto* fx = m.fx();
     const auto kind = s400::kindIn (fx, parameter, m.values.size());
-    const auto range = s400::rangeOf (kind);
+    auto range = s400::rangeOf (kind);
+    if (kind == s400::ValueKind::ms16 && s400::maxDelayMs (fx) > 0)
+        range.hi = s400::maxDelayMs (fx);
     value = juce::jlimit (range.lo, range.hi, value);
     const auto slots = s400::layoutOf (fx, m.values.size());
     const bool mapped = fx != nullptr && parameter < (int) slots.size() && slots[(size_t) parameter].offset >= 0
@@ -269,13 +271,16 @@ void Studio400Processor::setValue (int module, int parameter, int value)
     }
     if (! isOutputOpen())
         return;
-    if (kind == s400::ValueKind::ms16)
+    // 18h addresses a byte of the module's block (verified 5/12 with 17h: Delay Time is parameters 6 and 7,
+    // high and low byte), so a two-byte value goes out as two messages, high byte first.
+    const int offset = mapped ? slots[(size_t) parameter].offset : parameter;
+    if (mapped && slots[(size_t) parameter].width == 2)
     {
-        // How 18h carries a two-byte value is not documented: not sent until it is tested on the unit.
-        status ("Delay Time changed here only: sending it to the unit is not verified yet");
-        return;
+        queue (sx::setParam (sysexChannel, module, offset, (value >> 8) & 0xff));
+        queue (sx::setParam (sysexChannel, module, offset + 1, value & 0xff));
     }
-    queue (sx::setParam (sysexChannel, module, parameter, value));
+    else
+        queue (sx::setParam (sysexChannel, module, offset, value));
     // A new effect type or default changes the module's whole parameter list: read it again.
     if (m.isEffect() && (parameter == 1 || parameter == 2))
         regetAtMs = juce::Time::getMillisecondCounterHiRes() + 400.0;
@@ -432,6 +437,8 @@ void Studio400Processor::handle (const sx::Parsed& p, const juce::MemoryBlock& r
                 next.push_back (std::move (s));
             }
             modules = std::move (next);
+            unitLayout.clear();
+            for (const auto& m : p.modules) unitLayout.emplace_back (m.classId, m.effectId);
             programKnown = true;
             if (! p.layoutOk)
                 status ("Module list (26h) does not match the documented layout: " + hex (raw));
@@ -476,12 +483,10 @@ void Studio400Processor::handle (const sx::Parsed& p, const juce::MemoryBlock& r
             {
                 auto& mod = modules[(size_t) p.module];
                 auto& v = mod.values;
-                if (! s400::writeParam (mod.fx(), v, p.parameter, p.value))
-                {
-                    if (p.parameter >= (int) v.size())
-                        v.resize ((size_t) p.parameter + 1, 0);
-                    v[(size_t) p.parameter] = p.value;
-                }
+                // The parameter number of 18h is the byte position in the block.
+                if (p.parameter >= (int) v.size())
+                    v.resize ((size_t) p.parameter + 1, 0);
+                v[(size_t) p.parameter] = p.value;
                 sendChangeMessage();
             }
             break;
@@ -547,6 +552,92 @@ bool Studio400Processor::saveLog (juce::File& written)
     folder.createDirectory();
     written = folder.getChildFile ("Received " + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M-%S") + ".syx");
     return written.replaceWithData (all.getData(), all.getSize());
+}
+
+bool Studio400Processor::saveProgramFile (const juce::File& file) const
+{
+    if (modules.empty())
+        return false;
+    auto config = sx::header (1, sx::proc::config);
+    sx::putSplit (config, (int) modules.size());
+    for (const auto& m : modules) { sx::putSplit (config, m.classId); sx::putSplit (config, m.effectId); }
+    config = sx::finish (config);
+    auto values = sx::header (1, sx::proc::allParams);
+    sx::putSplit (values, (int) modules.size());
+    sx::putSplit (values, 0x7f);
+    for (size_t i = 0; i < modules.size(); ++i)
+    {
+        sx::putSplit (values, (int) i);
+        sx::putSplit (values, (int) modules[i].values.size());
+        for (auto v : modules[i].values) sx::putSplit (values, v);
+    }
+    values = sx::finish (values);
+    juce::MemoryBlock data (config.data(), config.size());
+    data.append (values.data(), values.size());
+    file.getParentDirectory().createDirectory();
+    return file.replaceWithData (data.getData(), data.getSize());
+}
+
+bool Studio400Processor::openProgramFile (const juce::File& file)
+{
+    juce::MemoryBlock data;
+    if (! file.loadFileAsData (data))
+        return false;
+    const auto* d = static_cast<const uint8_t*> (data.getData());
+    std::vector<ModuleState> loaded;
+    bool gotValues = false;
+    for (size_t i = 0; i < data.getSize(); ++i)
+    {
+        if (d[i] != 0xf0) continue;
+        size_t end = i;
+        while (end < data.getSize() && d[end] != 0xf7) ++end;
+        if (end >= data.getSize()) break;
+        const auto p = sx::parse (d + i, end - i + 1);
+        if (p.kind == sx::Parsed::Kind::config)
+        {
+            loaded.clear();
+            for (const auto& m : p.modules) { ModuleState s; s.classId = m.classId; s.effectId = m.effectId; loaded.push_back (s); }
+        }
+        else if (p.kind == sx::Parsed::Kind::allParams && p.requested == 0x7f)
+        {
+            for (size_t m = 0; m < p.modules.size() && m < loaded.size(); ++m)
+                loaded[m].values = p.modules[m].values;
+            gotValues = ! loaded.empty();
+        }
+        i = end;
+    }
+    if (! gotValues)
+        return false;
+    modules = std::move (loaded);
+    programKnown = true;
+    programName = file.getFileNameWithoutExtension();
+    sendChangeMessage();
+    sendAllValues();
+    return true;
+}
+
+void Studio400Processor::sendAllValues()
+{
+    if (! isOutputOpen())
+    {
+        status ("Program loaded in the editor: choose the MIDI OUT port and press SEND");
+        return;
+    }
+    bool same = unitLayout.size() == modules.size();
+    for (size_t i = 0; same && i < modules.size(); ++i)
+        same = unitLayout[i].first == modules[i].classId && unitLayout[i].second == modules[i].effectId;
+    if (! same)
+    {
+        // Only values can be sent: the effects of a module are not changed this way.
+        status (unitLayout.empty() ? "Press GET first: the editor must know the unit's effects before sending"
+                                   : "The unit's current program has different effects: load one with the same effects, then SEND");
+        return;
+    }
+    int count = 0;
+    for (size_t m = 0; m < modules.size(); ++m)
+        for (size_t b = 0; b < modules[m].values.size(); ++b, ++count)
+            queue (sx::setParam (sysexChannel, (int) m, (int) b, modules[m].values[b]));
+    status ("Sending " + juce::String (count) + " values to the unit (edit buffer, nothing stored)");
 }
 
 void Studio400Processor::clearLog()

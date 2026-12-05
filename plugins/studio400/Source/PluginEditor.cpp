@@ -103,12 +103,13 @@ ParamKnob::ParamKnob()
     addAndMakeVisible (knob);
 }
 
-void ParamKnob::set (const juce::String& n, int value, bool sel, s400::ValueKind k)
+void ParamKnob::set (const juce::String& n, int value, bool sel, s400::ValueKind k, int maxValue)
 {
     name = n;
     selected = sel;
     kind = k;
-    const auto r = s400::rangeOf (k);
+    auto r = s400::rangeOf (k);
+    if (k == s400::ValueKind::ms16 && maxValue > 0) r.hi = maxValue;
     if ((int) knob.getMinimum() != r.lo || (int) knob.getMaximum() != r.hi)
         knob.setRange (r.lo, r.hi, 1.0);
     knob.setValue (value, juce::dontSendNotification);
@@ -227,7 +228,42 @@ Studio400Editor::Studio400Editor (Studio400Processor& p) : AudioProcessorEditor 
         statusLabel.setText (proc.saveLog (f) ? "Log saved: " + f.getFileName() : "Nothing received yet", juce::dontSendNotification);
     };
     logButton.setTooltip ("Saves every SysEx received in this session as a .syx (for decoding)");
-    for (auto* b : { &getButton, &undoButton, &compareButton, &backupButton, &logButton })
+    saveButton.onClick = [this]
+    {
+        auto folder = proc.getProgramsFolder();
+        folder.createDirectory();
+        const auto name = proc.getProgramName().isNotEmpty() ? proc.getProgramName() : juce::String ("Program");
+        chooser = std::make_unique<juce::FileChooser> ("Save the program on the Mac", folder.getChildFile (name + ".syx"), "*.syx");
+        chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
+                                  | juce::FileBrowserComponent::warnAboutOverwriting,
+                              [this] (const juce::FileChooser& c)
+                              {
+                                  const auto f = c.getResult();
+                                  if (f == juce::File()) return;
+                                  statusLabel.setText (proc.saveProgramFile (f.withFileExtension ("syx")) ? "Saved on the Mac: " + f.getFileName()
+                                                                                                          : "Nothing to save: press GET first",
+                                                       juce::dontSendNotification);
+                              });
+    };
+    saveButton.setTooltip ("Saves the current program (effects and values) as a file in Documents/Studio 400 Editor/Programs");
+    openButton.onClick = [this]
+    {
+        auto folder = proc.getProgramsFolder();
+        folder.createDirectory();
+        chooser = std::make_unique<juce::FileChooser> ("Open a program saved on the Mac", folder, "*.syx");
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                              [this] (const juce::FileChooser& c)
+                              {
+                                  const auto f = c.getResult();
+                                  if (f == juce::File()) return;
+                                  if (! proc.openProgramFile (f))
+                                      statusLabel.setText ("Not a Studio 400 Editor program: " + f.getFileName(), juce::dontSendNotification);
+                              });
+    };
+    openButton.setTooltip ("Opens a program saved on the Mac and sends its values to the unit (not stored on the unit)");
+    sendButton.onClick = [this] { proc.sendAllValues(); };
+    sendButton.setTooltip ("Sends every value shown here to the unit's current program (not stored on the unit)");
+    for (auto* b : { &getButton, &undoButton, &compareButton, &backupButton, &logButton, &saveButton, &openButton, &sendButton })
         addAndMakeVisible (b);
     getButton.setToggleState (true, juce::dontSendNotification);
     getButton.setClickingTogglesState (false);
@@ -433,7 +469,7 @@ void Studio400Editor::refreshValues()
         {
             const int n = shownParams[i].number;
             knobs[(int) i]->set (shownParams[i].name, proc.getValue (selectedModule, n), n == selectedNumber,
-                                 s400::kindIn (m.fx(), n, m.values.size()));
+                                 s400::kindIn (m.fx(), n, m.values.size()), s400::maxDelayMs (m.fx()));
         }
         if (m.isEffect())
             for (int i = 0; i < s400::numFxTypes; ++i)
@@ -487,13 +523,16 @@ void Studio400Editor::resized()
     loadButton.setBounds (row.removeFromRight (70));
     programNumber.setBounds (row.withTrimmedRight (8));
     left.removeFromTop (22);
-    auto grid = left.removeFromTop (3 * 30 + 2 * 8);
+    auto grid = left.removeFromTop (4 * 30 + 3 * 8);
     auto cell = [&grid] (int i) { const int w = (grid.getWidth() - 8) / 2; return juce::Rectangle<int> (grid.getX() + (i % 2) * (w + 8), grid.getY() + (i / 2) * 38, w, 30); };
     getButton.setBounds (cell (0));
-    undoButton.setBounds (cell (1));
-    compareButton.setBounds (cell (2));
-    backupButton.setBounds (cell (3));
-    logButton.setBounds (cell (4));
+    sendButton.setBounds (cell (1));
+    saveButton.setBounds (cell (2));
+    openButton.setBounds (cell (3));
+    undoButton.setBounds (cell (4));
+    compareButton.setBounds (cell (5));
+    backupButton.setBounds (cell (6));
+    logButton.setBounds (cell (7));
     statusLabel.setBounds (22, getHeight() - statusH, getWidth() - 30, statusH);
 
     // modules

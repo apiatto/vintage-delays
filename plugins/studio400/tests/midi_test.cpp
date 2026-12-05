@@ -99,6 +99,36 @@ int main()
         CHECK (s400::formatValue (s400::kindIn (dly, 11, 16), proc.getValue (2, 11)) == "75%");
         CHECK (s400::formatValue (s400::kindIn (proc.getModules()[0].fx(), 8, 25), proc.getValue (0, 8)) == "7");
         CHECK (s400::formatValue (s400::kindIn (proc.getModules()[0].fx(), 0, 25), proc.getValue (0, 0)) == "On");
+        // 18h addresses bytes: Delay Time goes out as two messages (offsets 6 and 7), Feedback at offset 8.
+        {
+            std::vector<sx::Bytes> out;
+            proc.setMidiOutputForTest ([&out] (const juce::MidiMessage& mm) { out.emplace_back (mm.getRawData(), mm.getRawData() + mm.getRawDataSize()); });
+            proc.setValue (2, 6, 450);
+            proc.setValue (2, 7, 99 + 35);
+            for (int t = 0; t < 10; ++t) proc.runSenderTick (1.0e9 + t * 1000.0);
+            CHECK (out.size() == 3);
+            if (out.size() == 3)
+            {
+                CHECK (out[0] == sx::setParam (0, 2, 6, 0x01) || out[0] == sx::setParam (1, 2, 6, 0x01));
+                CHECK (out[1] == sx::setParam (0, 2, 7, 0xc2) || out[1] == sx::setParam (1, 2, 7, 0xc2));
+                CHECK (out[2] == sx::setParam (0, 2, 8, 134) || out[2] == sx::setParam (1, 2, 8, 134));
+            }
+            proc.setValue (2, 6, 5000);
+            CHECK (proc.getValue (2, 6) == 700);   // the type's longest delay
+        }
+        // Mac library: save, open, and send only when the unit has the same effects.
+        {
+            const auto f = juce::File::createTempFile ("s400.syx");
+            CHECK (proc.saveProgramFile (f));
+            std::vector<sx::Bytes> out;
+            proc.setMidiOutputForTest ([&out] (const juce::MidiMessage& mm) { out.emplace_back (mm.getRawData(), mm.getRawData() + mm.getRawDataSize()); });
+            CHECK (proc.openProgramFile (f));
+            for (int t = 0; t < 400; ++t) proc.runSenderTick (2.0e9 + t * 1000.0);
+            size_t total = 0;
+            for (const auto& m : proc.getModules()) total += m.values.size();
+            CHECK (out.size() == total && proc.getValue (2, 6) == 700);
+            f.deleteFile();
+        }
     }
 
     std::printf ("%d checks, %d failures\n", checks, failures);
