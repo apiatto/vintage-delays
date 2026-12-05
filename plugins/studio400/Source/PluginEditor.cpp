@@ -319,7 +319,8 @@ std::vector<Studio400Editor::Param> Studio400Editor::paramsOf (int module) const
     for (int i = used; i < (int) m.values.size(); ++i)
     {
         const int lastPage = known > 0 ? out[(size_t) known - 1].page : 0;
-        const juce::String named (s400::ioParamName (m.classId, i));
+        const juce::String named (m.classId == 0x01 && m.values.size() == 64 ? juce::String (s400::modifierParamName (i))
+                                                                              : juce::String (s400::ioParamName (m.classId, i)));
         out.push_back ({ i, lastPage + (i - used) / 4 + 1, named.isNotEmpty() ? named : "P" + twoHex (i) });
     }
     if (known == 0)

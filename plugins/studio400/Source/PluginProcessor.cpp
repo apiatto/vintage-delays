@@ -302,7 +302,7 @@ s400::ValueKind Studio400Processor::getKind (int module, int parameter) const
         return s400::ValueKind::raw;
     const auto& m = modules[(size_t) module];
     if (m.classId == 0x01)
-        return s400::ValueKind::modifier;
+        return m.values.size() == 64 ? s400::modifierKind (parameter) : s400::ValueKind::modifier;
     if (m.classId >= 0x07 && m.classId <= 0x0a && parameter == 0)
         return s400::ValueKind::inMode;
     if (m.classId >= 0x02 && m.classId <= 0x05)

@@ -14,7 +14,7 @@
 
 namespace s400
 {
-enum class ValueKind { raw, percent, signed99, plusOne, onOff, ms16, defaultType, modifier, inMode, outMode };
+enum class ValueKind { raw, percent, signed99, plusOne, onOff, ms16, defaultType, modifier, inMode, outMode, wave, lfoSelect };
 
 inline bool nameHas (const char* name, const char* part) { return std::string (name).find (part) != std::string::npos; }
 
@@ -59,6 +59,8 @@ inline ValueRange rangeOf (ValueKind k)
         case ValueKind::modifier:
         case ValueKind::inMode:
         case ValueKind::outMode:
+        case ValueKind::wave:
+        case ValueKind::lfoSelect:
         case ValueKind::raw:      break;
     }
     return { 0, 255 };
@@ -75,6 +77,8 @@ inline std::string formatValue (ValueKind k, int raw)
         case ValueKind::ms16:     return std::to_string (raw) + " ms";
         case ValueKind::inMode:   return raw == 6 ? "7 Quad Mono" : std::to_string (raw + 1);    // 6 = "Quad Mono" (seen 5/12)
         case ValueKind::outMode:  return raw == 3 ? "4 Stereo" : std::to_string (raw + 1);       // 3 = "Stereo" (seen 5/12)
+        case ValueKind::wave:      { static const char* w[] = { "Sin", "Tri", "SP1", "SP2", "SP3" }; return raw < 5 ? w[raw] : std::to_string (raw); }
+        case ValueKind::lfoSelect: return raw == 0 ? "L-1" : raw == 1 ? "L-2" : std::to_string (raw);
         case ValueKind::modifier: return raw == 0xff ? "--" : std::to_string (raw);   // FF = not assigned
         case ValueKind::defaultType: return raw == 0xff ? "Edited" : std::to_string (raw);   // FF after any edit (seen 5/12)
         case ValueKind::raw:      break;
@@ -84,6 +88,29 @@ inline std::string formatValue (ValueKind k, int raw)
 
 // Names of the In Mode and Out Mode parameters (verified on the display 5/12: In Mode 06 = "7 Quad Mono",
 // Out Mode 03 = "4 Stereo", 32h = Lvl 50%). Empty when unknown.
+// Modifiers block (64 bytes), from the display on 5/12: 8 links of 7 bytes (FF = not assigned; the
+// meaning of each byte is not known yet), then LFO page (selected LFO, wave and speed of L-1 and L-2)
+// and Dynamic page (LoThrs 0% = 00, HiThrs 100% = 64h, In-Src 1 = 00).
+inline std::string modifierParamName (int byteIndex)
+{
+    static const char* tail[] = { "LFO Select", "L-1 Wave", "L-1 Speed", "L-2 Wave", "L-2 Speed", "Dyn LoThrs", "Dyn HiThrs", "Dyn In-Src" };
+    if (byteIndex >= 56 && byteIndex < 64) return tail[byteIndex - 56];
+    if (byteIndex >= 0 && byteIndex < 56) return "Link " + std::to_string (byteIndex / 7 + 1) + "." + std::to_string (byteIndex % 7 + 1);
+    return "";
+}
+
+inline ValueKind modifierKind (int byteIndex)
+{
+    switch (byteIndex)
+    {
+        case 56: return ValueKind::lfoSelect;
+        case 57: case 59: return ValueKind::wave;
+        case 61: case 62: return ValueKind::percent;
+        case 63: return ValueKind::plusOne;
+        default: return byteIndex < 56 ? ValueKind::modifier : ValueKind::raw;
+    }
+}
+
 inline const char* ioParamName (int classId, int byteIndex)
 {
     if (classId >= 0x07 && classId <= 0x0a) return byteIndex == 0 ? "Input Mode" : "";
