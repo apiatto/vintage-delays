@@ -181,6 +181,7 @@ d10::Tone D10Processor::toneFromParams() const
     d10::Tone t {};
     {
         const juce::SpinLock::ScopedLockType lock (imageLock);
+        t = toneBase;   // keeps the bytes no parameter covers (the "dummy (for MT-32)" bytes)
         for (int i = 0; i < d10::toneNameLength; ++i)
             t[(size_t) (d10::common::name + i)] = (uint8_t) nameChars[(size_t) i];
     }
@@ -219,6 +220,7 @@ void D10Processor::applyTone (const d10::Tone& t)
     {
         const juce::SpinLock::ScopedLockType lock (imageLock);
         lastSent = t;
+        toneBase = t;
         for (int i = 0; i < d10::toneNameLength; ++i)
         {
             const auto c = t[(size_t) (d10::common::name + i)];
@@ -836,6 +838,10 @@ void D10Processor::setStateInformation (const void* data, int size)
     patchKnown = (bool) s.getProperty (StateIDs::patchKnown, false) && fromHex (s.getProperty (StateIDs::patch).toString(), patch);
     fromHex (s.getProperty (StateIDs::lastRead).toString(), lastRead);
     soundKnown = false;
+    {
+        const juce::SpinLock::ScopedLockType lock (imageLock);
+        toneBase = lastRead;   // the bytes without a parameter, as last read from the unit
+    }
     {
         const auto t = toneFromParams();
         const juce::SpinLock::ScopedLockType lock (imageLock);

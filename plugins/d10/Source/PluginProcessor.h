@@ -138,7 +138,7 @@ private:
     // Name bytes (not a host parameter) and what was last sent / read.
     std::array<char, d10::toneNameLength> nameChars {};
     mutable juce::SpinLock imageLock;
-    d10::Tone lastSent {}, lastRead {};
+    d10::Tone lastSent {}, lastRead {}, toneBase {};
     std::atomic<bool> soundKnown { false }, applying { false };
     d10::Patch patch {};
     bool patchKnown = false;

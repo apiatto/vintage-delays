@@ -87,6 +87,7 @@ int main()
     unitTone[d10::common::structure12] = 2;   // P + S
     unitTone[d10::common::mute] = 0x0f;
     unitTone[(size_t) (d10::partialBase (1) + d10::partial::cutoff)] = 77;
+    unitTone[(size_t) (d10::partialBase (2) + 0x34)] = 0x61;   // a "dummy (for MT-32)" byte: kept as read
     const auto chunks = sx::dataSetChunks (0x10, sx::toneTemp (0), unitTone.data(), unitTone.size());
     CHECK (chunks.size() == 2);
     feed (chunks[0]);
@@ -134,6 +135,10 @@ int main()
         drain();
         CHECK (proc.getTone() == unitTone && proc.getToneName() == "Fat Brass");
         CHECK (! sent.empty() && sx::parse (sent[0]).address == sx::toneTemp (0));
+        // After UNDO nothing else goes out: the dummy bytes are not zeroed by the live-edit loop.
+        const auto afterUndo = sent.size();
+        drain();
+        CHECK (sent.size() == afterUndo);
         // Back to the edited state for the checks below.
         proc.setToneName ("Fat Bross");
         set (D10Processor::muteId (3), 0);
