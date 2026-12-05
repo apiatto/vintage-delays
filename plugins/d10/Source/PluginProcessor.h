@@ -93,6 +93,8 @@ public:
     bool loadSyx (const juce::File&);
     bool saveSyx (const juce::File&) const;
     juce::File getDataFolder() const;
+    // Tests keep their files (write copies, backups) in a temporary folder, never in Documents.
+    static void setDataFolderForTest (const juce::File&);
 
     // Tones i01-i64 from the last backup (names only until loaded).
     struct UserTone { bool known = false; d10::Tone tone {}; };
@@ -129,6 +131,7 @@ private:
     void openPortsFromState();
     void rememberSettings();
     void finishBackup();
+    void nextBackupRequest (double nowMs);
     void continueWrite();
     void storeImages();
 
@@ -165,7 +168,16 @@ private:
     } write;
 
     // Backup
-    struct Backup { bool active = false; double startedMs = 0.0, lastMs = 0.0; std::vector<d10::sysex::Bytes> messages; } backup;
+    // Backup: one request at a time, the next one after the answer to the previous has ended (the D-10
+    // ignores a request that arrives while it is still sending).
+    struct Backup
+    {
+        bool active = false;
+        double startedMs = 0.0, lastMs = 0.0, requestMs = 0.0;
+        bool answered = false;
+        size_t next = 0;
+        std::vector<d10::sysex::Bytes> requests, messages;
+    } backup;
     std::array<UserTone, 64> userTones {};
 
     juce::CriticalSection queueLock;

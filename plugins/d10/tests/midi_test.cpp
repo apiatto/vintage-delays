@@ -57,7 +57,10 @@ int main()
     dt[dt.size() - 2] ^= 1;
     CHECK (! sx::parse (dt).checksumOk);
 
-    // Processor
+    // Processor: its files go to a temporary folder, not to the user's Documents.
+    const auto tempFolder = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("d10_midi_test", "");
+    tempFolder.createDirectory();
+    D10Processor::setDataFolderForTest (tempFolder);
     D10Processor proc;
     proc.stopSenderThreadForTest();
     std::vector<sx::Bytes> sent;
@@ -200,6 +203,45 @@ int main()
     feed (sx::dataSet (0x10, sx::writeResult, { 0 }));
     CHECK (proc.getUserTones()[5].known && d10::toneName (proc.getUserTones()[5].tone) == "Fat Bross ");
 
+    // BACKUP: one request at a time, the next after the answer to the previous one has ended.
+    {
+        sent.clear();
+        proc.requestBackup();
+        int requests = 0;
+        for (int guard = 0; guard < 200; ++guard)
+        {
+            drain();
+            if (sent.empty())
+                break;
+            CHECK (sent.size() == 1);
+            const auto rq = sx::parse (sent.back());
+            sent.clear();
+            CHECK (rq.valid && rq.command == 0x11 && rq.data.size() == 3);
+            if (! (rq.valid && rq.data.size() == 3))
+            {
+                std::printf ("backup request %d: command %02x, %d data bytes\n", requests, rq.command, (int) rq.data.size());
+                break;
+            }
+            ++requests;
+            const int size = (rq.data[0] << 14) | (rq.data[1] << 7) | rq.data[2];
+            std::vector<uint8_t> data ((size_t) size, 0);
+            if (size == d10::toneBytes)
+                std::copy (unitTone.begin(), unitTone.end(), data.begin());
+            for (auto& m : sx::dataSetChunks (0x10, rq.address, data.data(), data.size()))
+                proc.receiveForTest (juce::MidiMessage (m.data(), (int) m.size()));
+            proc.applyIncomingForTest();
+            proc.setNowForTest (t += 100.0);
+            proc.applyIncomingForTest();   // still answering: nothing new yet
+            proc.setNowForTest (t += 500.0);
+            proc.applyIncomingForTest();   // quiet: next request
+        }
+        CHECK (requests == 1 + 4 + 2 + 64 + 1);
+        int known = 0;
+        for (const auto& u : proc.getUserTones())
+            known += u.known ? 1 : 0;
+        CHECK (known == 64);
+    }
+
     // Another part: nothing goes out until it is read.
     proc.setMode (D10Processor::multi);
     sent.clear();
@@ -207,6 +249,8 @@ int main()
     drain();
     CHECK (sent.empty());
 
+    CHECK (! juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("D-10 Editor").isAChildOf (tempFolder));
+    tempFolder.deleteRecursively();
     std::printf ("%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

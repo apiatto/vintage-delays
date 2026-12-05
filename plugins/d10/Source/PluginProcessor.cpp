@@ -8,7 +8,7 @@ namespace
 constexpr int senderIntervalMs = 2;
 constexpr double replyTimeoutMs = 2500.0;
 constexpr double writeTimeoutMs = 5000.0;
-constexpr double backupQuietMs = 4000.0, backupTimeoutMs = 120000.0;
+constexpr double backupQuietMs = 400.0, backupRequestTimeoutMs = 3000.0;
 
 namespace StateIDs
 {
@@ -510,8 +510,18 @@ void D10Processor::setPatchValue (int offset, int value)
         regetAtMs = now() + 400.0;
 }
 
+static juce::File& dataFolderOverride()
+{
+    static juce::File f;
+    return f;
+}
+
+void D10Processor::setDataFolderForTest (const juce::File& folder) { dataFolderOverride() = folder; }
+
 juce::File D10Processor::getDataFolder() const
 {
+    if (dataFolderOverride() != juce::File())
+        return dataFolderOverride();
     return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("D-10 Editor");
 }
 
@@ -588,12 +598,29 @@ void D10Processor::requestBackup()
     backup = {};
     backup.active = true;
     backup.startedMs = backup.lastMs = now();
-    queue (sx::request (device(), sx::systemArea, 0x32));
-    queue (sx::request (device(), sx::patchMemory, 128 * d10::patchBytes));
-    queue (sx::request (device(), sx::timbreMemory, 128 * 8));
-    queue (sx::request (device(), sx::toneMemory, 64 * 0x100));
-    queue (sx::request (device(), sx::rhythmSetup, 85 * 4));
-    status ("Backup: reading system, patches, timbres, tones and rhythm setup");
+    const int dev = device();
+    backup.requests.push_back (sx::request (dev, sx::systemArea, 0x32));
+    for (int i = 0; i < 4; ++i)   // patches, 32 at a time
+        backup.requests.push_back (sx::request (dev, sx::patchMemory + i * 32 * d10::patchBytes, 32 * d10::patchBytes));
+    for (int i = 0; i < 2; ++i)   // timbres, 64 at a time
+        backup.requests.push_back (sx::request (dev, sx::timbreMemory + i * 64 * 8, 64 * 8));
+    for (int s = 0; s < 64; ++s)  // tones, one at a time
+        backup.requests.push_back (sx::request (dev, sx::toneMemorySlot (s), d10::toneBytes));
+    backup.requests.push_back (sx::request (dev, sx::rhythmSetup, 85 * 4));
+    nextBackupRequest (backup.startedMs);
+    status ("Backup: reading system, patches, timbres, tones and rhythm setup (about 30 s, do not play)");
+}
+
+void D10Processor::nextBackupRequest (double t)
+{
+    if (backup.next >= backup.requests.size())
+    {
+        finishBackup();
+        return;
+    }
+    queue (backup.requests[backup.next++]);
+    backup.requestMs = t;
+    backup.answered = false;
 }
 
 void D10Processor::finishBackup()
@@ -713,8 +740,8 @@ void D10Processor::timerCallback()
                                               : "Write sent, but the unit did not report the result");
         write.stage = Write::idle;
     }
-    if (backup.active && ((! backup.messages.empty() && t - backup.lastMs > backupQuietMs) || t - backup.startedMs > backupTimeoutMs))
-        finishBackup();
+    if (backup.active && ((backup.answered && t - backup.lastMs > backupQuietMs) || t - backup.requestMs > backupRequestTimeoutMs))
+        nextBackupRequest (t);
 }
 
 void D10Processor::handle (const sx::Parsed& p, const juce::MemoryBlock& raw)
@@ -734,6 +761,7 @@ void D10Processor::handle (const sx::Parsed& p, const juce::MemoryBlock& raw)
     {
         backup.messages.push_back (bytes);
         backup.lastMs = now();
+        backup.answered = true;
     }
 
     // Write: the old contents of the target, then the result.
@@ -767,8 +795,8 @@ void D10Processor::handle (const sx::Parsed& p, const juce::MemoryBlock& raw)
     }
 
     // The tone of the part in edit (an answer to GET, or a patch/timbre dump on a program change).
-    const int toneBase = sx::toneTemp (partCached.load());
-    if (overlap (p, toneBase, d10::toneBytes, incomingTone.data(), &toneHave) > 0
+    const int toneArea = sx::toneTemp (partCached.load());
+    if (overlap (p, toneArea, d10::toneBytes, incomingTone.data(), &toneHave) > 0
         && std::all_of (toneHave.begin(), toneHave.end(), [] (bool b) { return b; }))
     {
         std::fill (toneHave.begin(), toneHave.end(), false);

@@ -466,8 +466,7 @@ inline Parsed parse (const uint8_t* m, size_t n)
     {
         p.address = (m[5] << 14) | (m[6] << 7) | m[7];
         p.checksumOk = checksum (m + 5, m + n - 2) == m[n - 2];
-        if (p.command == dt1)
-            p.data.assign (m + 8, m + n - 2);
+        p.data.assign (m + 8, m + n - 2);   // DT1: the data; RQ1: the three size bytes
     }
     return p;
 }
