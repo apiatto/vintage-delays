@@ -174,6 +174,11 @@ int main()
             proc.setDataFolderForTest (tmp);   // never write test files into the real Documents folder
             proc.startImport (0, 1, 0);
             CHECK (proc.isImporting());
+            // First the edit buffer is read and kept in "Before import".
+            proc.receiveForTest (juce::MidiMessage (r26, (int) sizeof (r26)));
+            proc.applyIncomingForTest();
+            proc.receiveForTest (juce::MidiMessage (r24, (int) sizeof (r24)));
+            proc.applyIncomingForTest();
             for (int step = 0; step < 2; ++step)
             {
                 juce::Thread::sleep (1100);
@@ -188,6 +193,10 @@ int main()
             for (const auto& p : proc.listPresets())
                 if (p.file.getParentDirectory().getFileName().startsWith ("From the unit") && (p.number == 0 || p.number == 1)) ++saved;
             CHECK (saved == 2);
+            int before = 0;
+            for (const auto& p : proc.listPresets())
+                if (p.file.getParentDirectory().getFileName() == "Before import") ++before;
+            CHECK (before == 1);
             tmp.deleteRecursively();
         }
         // Automation slots: Auto 1 on Delay Time (two bytes), set by the host, sent to the unit.

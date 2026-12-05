@@ -551,14 +551,20 @@ void Studio400Processor::timerCallback()
     }
     if (backup.active && now - backup.startedMs > backupTimeoutMs)
         finishBackupIfComplete (true);
-    if (import.active && import.tries < 3 && now - import.stepStartedMs > 2500.0 * (import.tries + 1))
+    if (import.active && import.preGet && now - import.stepStartedMs > 6000.0)
+    {
+        import.restoreFile = juce::File();   // edit buffer not read: no backup, and nothing put back at the end
+        import.preGet = false;
+        importStep (import.first);
+    }
+    if (import.active && ! import.preGet && import.tries < 3 && now - import.stepStartedMs > 2500.0 * (import.tries + 1))
     {
         ++import.tries;   // no values yet: ask again
         if (programName.trim().isEmpty())
             queue (sx::requestProgram (sysexChannel, programBank, programNumber), false);
         requestGet();
     }
-    if (import.active && now - import.stepStartedMs > 10000.0)
+    if (import.active && ! import.preGet && now - import.stepStartedMs > 10000.0)
     {
         ++import.done;   // no answer for this program: skip it
         if (import.current < import.last) importStep (import.current + 1);
@@ -648,6 +654,13 @@ void Studio400Processor::handle (const sx::Parsed& p, const juce::MemoryBlock& r
                     status ("The program loaded for this preset now has other effects: values not sent");
                 pendingRecall.clear();
                 get = Get::idle;
+                sendChangeMessage();
+                break;
+            }
+            if (p.requested == 0x7f && import.active && import.preGet)
+            {
+                get = Get::idle;
+                importSaveBefore();
                 sendChangeMessage();
                 break;
             }
@@ -924,7 +937,17 @@ void Studio400Processor::startImport (int from, int to, int bank)
     import.returnNumber = programNumber;
     import.folder = getProgramsFolder().getChildFile ((import.bank == 1 ? "Factory " : "From the unit ") + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M"));
     import.folder.createDirectory();
-    // Changing program loses the edits in the unit's edit buffer: keep them here and put them back at the end.
+    // Changing program loses the edits in the unit's edit buffer: read it first (the editor may show something
+    // older), keep it here and put it back at the end.
+    import.preGet = true;
+    import.stepStartedMs = juce::Time::getMillisecondCounterHiRes();
+    requestGet();
+    status ("Import: reading the unit's edit buffer first");
+}
+
+void Studio400Processor::importSaveBefore()
+{
+    import.preGet = false;
     if (! modules.empty())
     {
         auto base = suggestedPresetName();

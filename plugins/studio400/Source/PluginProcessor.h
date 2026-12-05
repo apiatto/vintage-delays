@@ -176,10 +176,11 @@ private:
     Get get = Get::idle;
     double getStartedMs = 0.0, regetAtMs = 0.0;
 
-    struct Import { bool active = false; int tries = 0, bank = 0, first = 0, last = -1, current = -1, done = 0, saved = 0, returnBank = -1, returnNumber = -1;
+    struct Import { bool active = false, preGet = false; int tries = 0, bank = 0, first = 0, last = -1, current = -1, done = 0, saved = 0, returnBank = -1, returnNumber = -1;
                     double stepStartedMs = 0.0; juce::File folder, restoreFile; };
     Import import;
     void importStep (int number);
+    void importSaveBefore();
     void importFinish (const juce::String& why);
     std::vector<ModuleState> pendingRecall;   // a preset waiting for its program to load
     juce::String pendingRecallName;
