@@ -80,6 +80,7 @@ void D10LookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& b, c
     juce::Colour top { 0xff3a3b40 }, bottom { 0xff26272a };
     if (kind == "light") { top = juce::Colour (0xffe9e9e4); bottom = juce::Colour (0xffbcbcb6); }
     if (kind == "hot")   { top = juce::Colour (0xff9a3426); bottom = juce::Colour (0xff6e2219); }
+    if (kind == "pg")    { top = juce::Colour (0xff4a4b4f); bottom = juce::Colour (0xff2a2b2e); }
     if (on)              { top = juce::Colour (0xffe9e9e4); bottom = juce::Colour (0xffc4c4be); }
     if (over)            { top = top.brighter (0.08f); }
     if (down)            { std::swap (top, bottom); }
@@ -106,68 +107,92 @@ void D10LookAndFeel::drawComboBox (juce::Graphics& g, int w, int h, bool, int, i
     g.fillPath (arrow);
 }
 
-//==============================================================================
-// Knob and envelope
-
-ParamKnob::ParamKnob()
+void D10LookAndFeel::drawLinearSlider (juce::Graphics& g, int x, int y, int w, int h, float pos, float, float,
+                                       juce::Slider::SliderStyle style, juce::Slider& s)
 {
-    knob.setSliderStyle (juce::Slider::RotaryVerticalDrag);
-    knob.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-    knob.setRotaryParameters (juce::MathConstants<float>::pi * 1.2f, juce::MathConstants<float>::pi * 2.8f, true);
-    knob.setMouseDragSensitivity (180);
-    knob.onValueChange = [this] { repaint(); };
-    addAndMakeVisible (knob);
+    if (! s.isVertical())
+    {
+        LookAndFeel_V4::drawLinearSlider (g, x, y, w, h, pos, 0.0f, 0.0f, style, s);
+        return;
+    }
+    // PG-1000 fader: scale ticks both sides, black slot, numbered square across the slot, black cap
+    // with a white line.
+    const float cx = (float) x + (float) w * 0.5f;
+    const float top = (float) y, bottom = (float) (y + h);
+    g.setColour (juce::Colour (0xff8a8c90));
+    for (int i = 0; i <= 10; ++i)
+    {
+        const float ty = top + (bottom - top) * (float) i / 10.0f;
+        const float len = (i % 5 == 0) ? 6.0f : 4.0f;
+        g.fillRect (cx - 9.0f - len, ty - 0.5f, len, 1.0f);
+        g.fillRect (cx + 9.0f, ty - 0.5f, len, 1.0f);
+    }
+    auto slot = juce::Rectangle<float> (cx - 3.0f, top - 6.0f, 6.0f, bottom - top + 12.0f);
+    g.setColour (juce::Colour (0xff6d6f74));
+    g.fillRoundedRectangle (slot.expanded (1.5f), 2.5f);
+    g.setColour (juce::Colours::black);
+    g.fillRoundedRectangle (slot, 2.0f);
+    const int number = (int) s.getProperties()["number"];
+    if (number > 0)
+    {
+        auto sq = juce::Rectangle<float> (cx - 10.0f, (top + bottom) * 0.5f - 8.0f, 20.0f, 16.0f);
+        g.setColour (juce::Colour (0xff050505));
+        g.fillRect (sq);
+        g.setColour (juce::Colour (0xffe8e8e2));
+        g.drawRect (sq, 1.0f);
+        g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
+        g.drawText (juce::String (number), sq, juce::Justification::centred, false);
+    }
+    auto cap = juce::Rectangle<float> (cx - 11.0f, pos - 9.0f, 22.0f, 18.0f);
+    g.setColour (juce::Colours::black.withAlpha (0.6f));
+    g.fillRoundedRectangle (cap.translated (0.0f, 2.5f), 2.0f);
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff3c3d41), 0, cap.getY(), juce::Colour (0xff0b0b0c), 0, cap.getBottom(), false));
+    g.fillRoundedRectangle (cap, 2.0f);
+    g.setColour (juce::Colour (0xff55575c));
+    g.drawRoundedRectangle (cap.reduced (0.5f), 2.0f, 1.0f);
+    g.setColour (juce::Colour (0xfff2f2ec));
+    g.fillRect (cap.getX() + 2.0f, pos - 1.0f, cap.getWidth() - 4.0f, 2.0f);
 }
 
-void ParamKnob::attach (juce::AudioProcessorValueTreeState& apvts, const juce::String& paramId, const juce::String& text)
+//==============================================================================
+// Fader
+
+PgSlider::PgSlider (int number)
+{
+    slider.setSliderStyle (juce::Slider::LinearVertical);
+    slider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    slider.getProperties().set ("number", number);
+    slider.onValueChange = [this]
+    {
+        repaint();
+        if (onTouch != nullptr && slider.isMouseOverOrDragging())
+            onTouch();
+    };
+    slider.onDragStart = [this] { if (onTouch != nullptr) onTouch(); };
+    addAndMakeVisible (slider);
+}
+
+void PgSlider::attach (juce::AudioProcessorValueTreeState& apvts, const juce::String& paramId, const juce::String& text)
 {
     attachment.reset();
     label = text;
-    attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramId, knob);
+    attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramId, slider);
     repaint();
 }
 
-void ParamKnob::resized()
+void PgSlider::resized()
 {
-    knob.setBounds (getLocalBounds().withTrimmedTop (11).withTrimmedBottom (14));
+    slider.setBounds (getLocalBounds().withTrimmedTop (24).withTrimmedBottom (16));
 }
 
-void ParamKnob::paint (juce::Graphics& g)
+void PgSlider::paint (juce::Graphics& g)
 {
-    g.setColour (dim);
-    g.setFont (juce::FontOptions (9.0f, juce::Font::bold));
-    g.drawText (label, getLocalBounds().removeFromTop (11), juce::Justification::centred, false);
-    g.setColour (isEnabled() ? juce::Colours::white : dim);
-    g.setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 12.0f, juce::Font::bold));
-    g.drawText (knob.getTextFromValue (knob.getValue()), getLocalBounds().removeFromBottom (14), juce::Justification::centred, false);
-}
-
-void EnvelopeView::paint (juce::Graphics& g)
-{
-    auto r = getLocalBounds().toFloat();
-    g.setColour (juce::Colour (0xff0e0f10));
-    g.fillRoundedRectangle (r, 3.0f);
-    g.setColour (juce::Colour (0xff34363b));
-    g.drawRoundedRectangle (r.reduced (0.5f), 3.0f, 1.0f);
-    if (points == nullptr)
-        return;
-    const auto pts = points();
-    if (pts.size() < 2)
-        return;
-    const float total = juce::jmax (1.0f, pts.back().x);
-    auto area = r.reduced (8.0f, 8.0f);
-    auto map = [&] (juce::Point<float> p) { return juce::Point<float> (area.getX() + p.x / total * area.getWidth(), area.getBottom() - p.y * area.getHeight()); };
-    juce::Path path;
-    path.startNewSubPath (map (pts[0]));
-    for (size_t i = 1; i < pts.size(); ++i)
-        path.lineTo (map (pts[i]));
-    g.setColour (colour);
-    g.strokePath (path, juce::PathStrokeType (2.0f));
-    for (size_t i = 1; i + 1 < pts.size(); ++i)
-    {
-        const auto p = map (pts[i]);
-        g.fillEllipse (p.x - 3, p.y - 3, 6, 6);
-    }
+    g.setColour (juce::Colour (0xffeeeee8));
+    g.setFont (juce::FontOptions (8.5f, juce::Font::bold));
+    g.drawFittedText (label, getLocalBounds().removeFromTop (22), juce::Justification::centredBottom, 2, 1.0f);
+    g.setColour (isEnabled() ? lcd : dim);
+    g.setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 10.5f, juce::Font::bold));
+    g.drawText (slider.getTextFromValue (slider.getValue()), getLocalBounds().removeFromBottom (14), juce::Justification::centred, false);
 }
 
 //==============================================================================
@@ -177,23 +202,52 @@ namespace
 const juce::StringArray keyModes { "WHOLE", "DUAL", "SPLIT" };
 const juce::StringArray reverbModes { "Room 1", "Room 2", "Hall 1", "Hall 2", "Plate", "Tap delay 1", "Tap delay 2", "Tap delay 3", "Off" };
 
-// Knob captions: short enough for a 58-pixel knob.
-juce::String shortLabel (int field)
+// The programmer: three rows of faders on a 23-column grid, as on the PG-1000 (row 1 to the right of
+// the buttons, row 2 full width, row 3 to the right of PARAMETER REQUEST / MANUAL). Levels sit under
+// the matching times.
+struct Spot { int offset; const char* label; int row, col; };
+const Spot spots[] = {
+    { pp::pitchCoarse, "COARSE", 0, 10 }, { pp::pitchFine, "FINE", 0, 11 }, { pp::pitchKeyf, "KF", 0, 12 }, { pp::bender, "BENDER", 0, 13 },
+    { pp::waveform, "WF", 0, 14 }, { pp::pcmWave, "PCM #", 0, 15 }, { pp::pulseWidth, "PW", 0, 16 }, { pp::pwVelo, "PW VELO", 0, 17 },
+    { pp::lfoRate, "RATE", 0, 18 }, { pp::lfoDepth, "DEPTH", 0, 19 }, { pp::modSens, "MOD SENS", 0, 20 },
+    { pp::penvDepth, "DEPTH", 0, 21 }, { pp::penvVelo, "VELO", 0, 22 },
+
+    { pp::cutoff, "CUTOFF FREQ", 1, 0 }, { pp::resonance, "RESO", 1, 1 }, { pp::tvfKeyf, "KF", 1, 2 }, { pp::tvfBiasPoint, "BIAS POINT", 1, 3 },
+    { pp::tvfBiasLevel, "BIAS LEVEL", 1, 4 }, { pp::tvfEnvDepth, "ENV DEPTH", 1, 5 }, { pp::tvfEnvVelo, "ENV VELO", 1, 6 },
+    { pp::tvfDepthKeyf, "DEPTH KF", 1, 7 }, { pp::tvfTimeKeyf, "TIME KF", 1, 8 },
+    { pp::tvfT1, "T 1", 1, 9 }, { pp::tvfT2, "T 2", 1, 10 }, { pp::tvfT3, "T 3", 1, 11 }, { pp::tvfT4, "T 4", 1, 12 },
+    { pp::tvaT1, "T 1", 1, 13 }, { pp::tvaT2, "T 2", 1, 14 }, { pp::tvaT3, "T 3", 1, 15 }, { pp::tvaT4, "T 4", 1, 16 },
+    { pp::tvaTimeKeyf, "TKF", 1, 17 }, { pp::tvaTimeVelo, "T VELO", 1, 18 },
+    { pp::penvT1, "T 1", 1, 19 }, { pp::penvT2, "T 2", 1, 20 }, { pp::penvT3, "T 3", 1, 21 }, { pp::penvT4, "T 4", 1, 22 },
+
+    { pp::tvaLevel, "LEVEL", 2, 3 }, { pp::tvaVelo, "VELO", 2, 4 }, { pp::tvaBiasPoint1, "BIAS P 1", 2, 5 }, { pp::tvaBiasLevel1, "BIAS L 1", 2, 6 },
+    { pp::tvaBiasPoint2, "BIAS P 2", 2, 7 }, { pp::tvaBiasLevel2, "BIAS L 2", 2, 8 },
+    { pp::tvfL1, "L 1", 2, 9 }, { pp::tvfL2, "L 2", 2, 10 }, { pp::tvfSustain, "SUS L", 2, 11 },
+    { pp::tvaL1, "L 1", 2, 13 }, { pp::tvaL2, "L 2", 2, 14 }, { pp::tvaSustain, "SUS L", 2, 15 },
+    { pp::penvL0, "L 0", 2, 18 }, { pp::penvL1, "L 1", 2, 19 }, { pp::penvL2, "L 2", 2, 20 }, { pp::penvEnd, "END L", 2, 21 },
+    { pp::penvTimeKeyf, "TKF", 2, 22 },
+};
+constexpr int numSpots = (int) (sizeof (spots) / sizeof (spots[0]));
+static_assert (numSpots == 53, "every partial parameter has one fader");
+
+struct Group { const char* name; int row, col, count; };
+const Group groups[] = {
+    { "WG PITCH", 0, 10, 4 }, { "WG WAVEFORM", 0, 14, 4 }, { "LFO", 0, 18, 3 }, { "P-ENV", 0, 21, 2 },
+    { "TVF", 1, 0, 9 }, { "TVF ENV", 1, 9, 4 }, { "TVA ENV", 1, 13, 6 }, { "PITCH ENV", 1, 19, 4 },
+    { "TVA", 2, 3, 6 }, { "TVF ENV", 2, 9, 3 }, { "TVA ENV", 2, 13, 3 }, { "PITCH ENV", 2, 18, 5 },
+};
+
+const char* groupOf (int spot)
 {
-    static const std::map<juce::String, juce::String> special {
-        { "coarse", "COARSE" }, { "fine", "FINE" }, { "keyf", "KEYFOLLOW" }, { "bender", "BENDER" }, { "pw", "PULSE W" },
-        { "pwvelo", "PW VELO" }, { "lforate", "LFO RATE" }, { "lfodep", "LFO DEPTH" }, { "modsens", "MOD SENS" },
-        { "pdepth", "DEPTH" }, { "pvelo", "VELO" }, { "ptkf", "TIME KF" }, { "pl0", "L0" }, { "pl1", "L1" }, { "pl2", "L2" },
-        { "pend", "END" }, { "cutoff", "CUTOFF" }, { "reso", "RESO" }, { "fkeyf", "KEYFOLLOW" }, { "fbiasp", "BIAS PT" },
-        { "fbiasl", "BIAS LV" }, { "fdepth", "ENV DEPTH" }, { "fvelo", "ENV VELO" }, { "fdkf", "DEPTH KF" }, { "ftkf", "TIME KF" },
-        { "fl1", "L1" }, { "fl2", "L2" }, { "fsus", "SUSTAIN" }, { "level", "LEVEL" }, { "avelo", "VELO" },
-        { "abiasp1", "BIAS P1" }, { "abiasl1", "BIAS L1" }, { "abiasp2", "BIAS P2" }, { "abiasl2", "BIAS L2" },
-        { "atkf", "TIME KF" }, { "atvelo", "TIME VEL" }, { "al1", "L1" }, { "al2", "L2" }, { "asus", "SUSTAIN" } };
-    const juce::String id (d10::partialFields()[(size_t) field].id);
-    if (const auto it = special.find (id); it != special.end())
-        return it->second;
-    // P-ENV / TVF / TVA times: "T1".."T4"
-    return "T" + id.getLastCharacters (1);
+    for (const auto& gr : groups)
+        if (gr.row == spots[spot].row && spots[spot].col >= gr.col && spots[spot].col < gr.col + gr.count)
+            return gr.name;
+    return "";
+}
+
+bool synthOnly (int offset)
+{
+    return offset == pp::pulseWidth || offset == pp::pwVelo || (offset >= pp::cutoff && offset <= pp::tvfSustain);
 }
 
 juce::String toneItem (int group, int number)
@@ -204,30 +258,6 @@ juce::String toneItem (int group, int number)
     return s;
 }
 
-// Envelopes: times are 0-100, drawn with their length plus a sustain segment of 30.
-std::vector<juce::Point<float>> envelope (std::initializer_list<float> times, std::initializer_list<float> levels, float start, float end)
-{
-    std::vector<juce::Point<float>> pts;
-    float x = 0.0f;
-    pts.push_back ({ 0.0f, start });
-    auto l = levels.begin();
-    size_t i = 0;
-    for (auto t : times)
-    {
-        x += 4.0f + t;
-        const bool last = i == times.size() - 1;
-        if (last)
-        {
-            pts.push_back ({ x, pts.back().y });   // sustain
-            x += 4.0f + t;
-            pts.push_back ({ x, end });
-        }
-        else
-            pts.push_back ({ x, *l++ });
-        ++i;
-    }
-    return pts;
-}
 } // namespace
 
 D10Editor::D10Editor (D10Processor& p) : AudioProcessorEditor (&p), proc (p)
@@ -350,74 +380,34 @@ D10Editor::D10Editor (D10Processor& p) : AudioProcessorEditor (&p), proc (p)
     library.setRowHeight (18);
     addAndMakeVisible (library);
 
-    // Partials
+    // Programmer
+    for (int i = 0; i < numSpots; ++i)
+    {
+        auto* f = faders.add (new PgSlider (i + 1));
+        f->onTouch = [this, i] { touched (i); };
+        addAndMakeVisible (f);
+    }
+    addAndMakeVisible (pcmBox);
+    for (auto* b : { &lowerButton, &upperButton, &muteButton, &requestButton, &manualButton })
+    {
+        b->getProperties().set ("kind", "pg");
+        addAndMakeVisible (*b);
+    }
     for (int i = 0; i < 4; ++i)
     {
-        partialTabs[(size_t) i].setClickingTogglesState (false);
-        partialTabs[(size_t) i].setButtonText ({});
-        partialTabs[(size_t) i].onClick = [this, i] { selectPartial (i); };
-        addAndMakeVisible (partialTabs[(size_t) i]);
-        copyTo[(size_t) i].setButtonText ("TO P" + juce::String (i + 1));
-        copyTo[(size_t) i].onClick = [this, i]
-        {
-            if (i == partial)
-                return;
-            // Copy the partial in edit onto another: parameter by parameter, so the unit gets DT1s.
-            for (int f = 0; f < (int) d10::partialFields().size(); ++f)
-            {
-                auto* from = proc.apvts.getParameter (D10Processor::partialId (partial, f));
-                auto* to = proc.apvts.getParameter (D10Processor::partialId (i, f));
-                to->setValueNotifyingHost (from->getValue());
-            }
-        };
-        addAndMakeVisible (copyTo[(size_t) i]);
+        partialSelect[(size_t) i].getProperties().set ("kind", "pg");
+        partialSelect[(size_t) i].onClick = [this, i] { selectPartial (i); };
+        addAndMakeVisible (partialSelect[(size_t) i]);
     }
-    waveBox.addItemList ({ "SQUARE / BANK 1", "SAW / BANK 1", "SQUARE / BANK 2", "SAW / BANK 2" }, 1);
-    addAndMakeVisible (waveBox);
-    addAndMakeVisible (pcmBox);
-    waveBox.onChange = [this] { refreshPcmList(); };
-
-    auto addKnobs = [this] (std::initializer_list<int> offsets)
+    upperButton.onClick = [this] { if (proc.getMode() == D10Processor::performance) proc.setPart (0); };
+    lowerButton.onClick = [this] { if (proc.getMode() == D10Processor::performance) proc.setPart (1); };
+    muteButton.onClick = [this]
     {
-        for (auto off : offsets)
-        {
-            const int f = d10::findPartialField (off);
-            jassert (f >= 0);
-            auto* k = knobs.add (new ParamKnob());
-            addAndMakeVisible (k);
-            knobPlaces.push_back ({ f, {} });
-        }
+        if (auto* prm = proc.apvts.getParameter (D10Processor::muteId (partial)))
+            prm->setValueNotifyingHost (prm->getValue() > 0.5f ? 0.0f : 1.0f);
     };
-    addKnobs ({ pp::pitchCoarse, pp::pitchFine, pp::pitchKeyf, pp::bender, pp::pulseWidth, pp::pwVelo, pp::lfoRate, pp::lfoDepth, pp::modSens });
-    addKnobs ({ pp::penvDepth, pp::penvVelo, pp::penvTimeKeyf, pp::penvT1, pp::penvT2, pp::penvT3, pp::penvT4,
-                pp::penvL0, pp::penvL1, pp::penvL2, pp::penvEnd });
-    addKnobs ({ pp::tvaLevel, pp::tvaVelo, pp::tvaTimeKeyf, pp::tvaTimeVelo, pp::tvaT1, pp::tvaT2, pp::tvaT3, pp::tvaT4,
-                pp::tvaL1, pp::tvaL2, pp::tvaSustain, pp::tvaBiasPoint1, pp::tvaBiasLevel1, pp::tvaBiasPoint2, pp::tvaBiasLevel2 });
-    addKnobs ({ pp::cutoff, pp::resonance, pp::tvfKeyf, pp::tvfBiasPoint, pp::tvfBiasLevel, pp::tvfEnvDepth, pp::tvfEnvVelo,
-                pp::tvfDepthKeyf, pp::tvfTimeKeyf });
-    addKnobs ({ pp::tvfT1, pp::tvfT2, pp::tvfT3, pp::tvfT4, pp::tvfL1, pp::tvfL2, pp::tvfSustain });
-
-    auto lvl = [this] (int off, float scale = 100.0f) { return (float) partialParam (d10::findPartialField (off)) / scale; };
-    pitchEnv.colour = synth;
-    pitchEnv.points = [this, lvl]
-    {
-        return envelope ({ lvl (pp::penvT1, 1), lvl (pp::penvT2, 1), lvl (pp::penvT3, 1), lvl (pp::penvT4, 1) },
-                         { lvl (pp::penvL1), lvl (pp::penvL2), lvl (pp::penvL2) }, lvl (pp::penvL0), lvl (pp::penvEnd));
-    };
-    tvaEnv.colour = lcd;
-    tvaEnv.points = [this, lvl]
-    {
-        return envelope ({ lvl (pp::tvaT1, 1), lvl (pp::tvaT2, 1), lvl (pp::tvaT3, 1), lvl (pp::tvaT4, 1) },
-                         { lvl (pp::tvaL1), lvl (pp::tvaL2), lvl (pp::tvaSustain) }, 0.0f, 0.0f);
-    };
-    tvfEnv.colour = juce::Colour (0xffd0d0ca);
-    tvfEnv.points = [this, lvl]
-    {
-        return envelope ({ lvl (pp::tvfT1, 1), lvl (pp::tvfT2, 1), lvl (pp::tvfT3, 1), lvl (pp::tvfT4, 1) },
-                         { lvl (pp::tvfL1), lvl (pp::tvfL2), lvl (pp::tvfSustain) }, 0.0f, 0.0f);
-    };
-    for (auto* e : { &pitchEnv, &tvaEnv, &tvfEnv })
-        addAndMakeVisible (*e);
+    requestButton.onClick = [this] { proc.requestGet(); };
+    manualButton.onClick = [this] { proc.sendToUnit(); };
 
     statusLabel.setColour (juce::Label::textColourId, dim);
     statusLabel.setFont (juce::FontOptions (12.0f));
@@ -450,20 +440,22 @@ int D10Editor::partialParam (int field) const { return param (D10Processor::part
 void D10Editor::selectPartial (int p)
 {
     partial = juce::jlimit (0, 3, p);
-    for (int i = 0; i < knobs.size(); ++i)
-    {
-        const int f = knobPlaces[(size_t) i].first;
-        knobs[i]->attach (proc.apvts, D10Processor::partialId (partial, f), shortLabel (f));
-    }
-    waveAtt.reset();
-    pcmAtt.reset();
-    waveAtt = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, D10Processor::partialId (partial, d10::findPartialField (pp::waveform)), waveBox);
+    if (faders.size() < numSpots)
+        return;
+    for (int i = 0; i < numSpots; ++i)
+        faders[i]->attach (proc.apvts, D10Processor::partialId (partial, d10::findPartialField (spots[i].offset)), spots[i].label);
     lastPcmBank = -1;
     refreshPcmList();
-    for (int i = 0; i < 4; ++i)
-        copyTo[(size_t) i].setEnabled (i != partial);
-    resized();
     repaint();
+}
+
+void D10Editor::touched (int spot)
+{
+    if (lastSpot != spot)
+    {
+        lastSpot = spot;
+        repaint (pgBand);
+    }
 }
 
 void D10Editor::refreshPcmList()
@@ -669,22 +661,22 @@ void D10Editor::timerCallback()
         if (outs != outDevices || ins != inDevices)
             refreshPorts();
     }
-    for (auto* e : { &pitchEnv, &tvaEnv, &tvfEnv })
-        e->repaint();
-    // Synth-only controls are dimmed on a PCM partial.
+    // Synth-only faders are dimmed on a PCM partial, the PCM wave number on a synth partial.
     const auto tone = proc.getTone();
     const bool pcm = d10::isPcmPartial (tone, partial);
-    for (int i = 0; i < knobs.size(); ++i)
+    for (int i = 0; i < numSpots; ++i)
     {
-        const int off = d10::partialFields()[(size_t) knobPlaces[(size_t) i].first].offset;
-        const bool synthOnly = off == pp::pulseWidth || off == pp::pwVelo || (off >= pp::cutoff && off <= pp::tvfSustain);
-        knobs[i]->setEnabled (! (pcm && synthOnly));
-        knobs[i]->setAlpha (pcm && synthOnly ? 0.35f : 1.0f);
+        const bool off = pcm ? synthOnly (spots[i].offset) : spots[i].offset == pp::pcmWave;
+        faders[i]->setEnabled (! off);
+        faders[i]->setAlpha (off ? 0.35f : 1.0f);
     }
     pcmBox.setEnabled (pcm);
-    tvfEnv.setAlpha (pcm ? 0.35f : 1.0f);
+    const bool perf = proc.getMode() == D10Processor::performance;
+    lowerButton.setEnabled (perf);
+    upperButton.setEnabled (perf);
     repaint (0, 0, getWidth(), 220);
-    repaint (300, 220, getWidth() - 300, 60);
+    repaint (pgBand);
+    repaint (pgArea.getX(), pgArea.getY(), pgColW * 10, pgRowH);
 }
 
 //==============================================================================
@@ -692,7 +684,7 @@ void D10Editor::timerCallback()
 
 void D10Editor::resized()
 {
-    if (knobs.isEmpty())
+    if (faders.isEmpty())
         return;
     auto r = getLocalBounds();
     r.removeFromTop (178);
@@ -748,89 +740,150 @@ void D10Editor::resized()
     side.removeFromTop (12 + 18);
     library.setBounds (side.reduced (6));
 
-    // Main
-    auto main = r.reduced (16, 12);
-    auto tabs = main.removeFromTop (48);
-    for (int i = 0; i < 4; ++i)
-    {
-        partialTabs[(size_t) i].setBounds (tabs.removeFromLeft ((tabs.getWidth() - (3 - i) * 10) / (4 - i)));
-        tabs.removeFromLeft (10);
-    }
-    main.removeFromTop (12);
-    const int colW = (main.getWidth() - 24) / 3;
-    auto rowA = main.removeFromTop (340);
-    main.removeFromTop (12);
-    auto rowB = main;
-    secWg = rowA.removeFromLeft (colW); rowA.removeFromLeft (12);
-    secPenv = rowA.removeFromLeft (colW); rowA.removeFromLeft (12);
-    secTva = rowA;
-    secTvf = rowB.removeFromLeft (colW); rowB.removeFromLeft (12);
-    secFenv = rowB.removeFromLeft (colW); rowB.removeFromLeft (12);
-    secTools = rowB;
+    // Programmer: LCD band on top, then three rows of faders on a 23-column grid.
+    auto main = r.reduced (16, 10);
+    pgBand = main.removeFromTop (78);
+    pgLcd = juce::Rectangle<int> (pgBand.getX() + 14, pgBand.getY() + 10, 380, 54);
+    main.removeFromTop (6);
+    pgArea = main;
+    pgColW = main.getWidth() / 23;
+    pgRowH = main.getHeight() / 3;
+    const int gridX = main.getRight() - pgColW * 23;
+    for (int i = 0; i < numSpots; ++i)
+        faders[i]->setBounds (gridX + spots[i].col * pgColW, main.getY() + spots[i].row * pgRowH + 22, pgColW, pgRowH - 30);
 
-    constexpr int kw = 58, kh = 68;
-    int k = 0;
-    auto placeKnobs = [&] (juce::Rectangle<int> area, int count)
-    {
-        const int perRow = juce::jmax (1, area.getWidth() / kw);
-        const int gap = (area.getWidth() - perRow * kw) / juce::jmax (1, perRow - 1);
-        for (int i = 0; i < count; ++i, ++k)
-            knobs[k]->setBounds (area.getX() + (i % perRow) * (kw + gap), area.getY() + (i / perRow) * (kh + 4), kw, kh);
-    };
-    {
-        auto a = secWg.reduced (10).withTrimmedTop (22);
-        waveBox.setBounds (a.removeFromTop (24));
-        a.removeFromTop (6);
-        pcmBox.setBounds (a.removeFromTop (24));
-        a.removeFromTop (10);
-        placeKnobs (a, 9);
-    }
-    {
-        auto a = secPenv.reduced (10).withTrimmedTop (22);
-        pitchEnv.setBounds (a.removeFromTop (78));
-        a.removeFromTop (8);
-        placeKnobs (a, 11);
-    }
-    {
-        auto a = secTva.reduced (10).withTrimmedTop (22);
-        tvaEnv.setBounds (a.removeFromTop (70));
-        a.removeFromTop (6);
-        placeKnobs (a, 15);
-    }
-    placeKnobs (secTvf.reduced (10).withTrimmedTop (24), 9);
-    {
-        auto a = secFenv.reduced (10).withTrimmedTop (22);
-        tvfEnv.setBounds (a.removeFromTop (70));
-        a.removeFromTop (6);
-        placeKnobs (a, 7);
-    }
-    {
-        auto a = secTools.reduced (10).withTrimmedTop (40);
-        auto copyRow = a.removeFromTop (28);
-        for (int i = 0; i < 4; ++i)
-        {
-            copyTo[(size_t) i].setBounds (copyRow.removeFromLeft ((copyRow.getWidth() - (3 - i) * 8) / (4 - i)));
-            copyRow.removeFromLeft (8);
-        }
-    }
+    // Buttons left of row 1, as on the PG-1000.
+    const int bx = main.getX() + 14, by = main.getY() + 34;
+    upperButton.setBounds (bx, by, 64, 22);
+    lowerButton.setBounds (bx + 72, by, 64, 22);
+    muteButton.setBounds (bx + 176, by, 64, 22);
+    for (int i = 0; i < 4; ++i)
+        partialSelect[(size_t) i].setBounds (bx + i * 72, by + 64, 64, 22);
+    pcmBox.setBounds (bx, by + 128, gridX + 10 * pgColW - bx - 24, 24);
+    // PARAMETER REQUEST / MANUAL left of row 3.
+    requestButton.setBounds (bx + 20, main.getY() + 2 * pgRowH + 46, 64, 22);
+    manualButton.setBounds (bx + 20, main.getY() + 2 * pgRowH + 112, 64, 22);
 }
 
 //==============================================================================
 // Painting
 
-void D10Editor::paintSection (juce::Graphics& g, juce::Rectangle<int> r, const juce::String& title, const juce::String& note, bool off)
+void D10Editor::paintProgrammer (juce::Graphics& g)
 {
-    g.setColour (card.withMultipliedAlpha (off ? 0.6f : 1.0f));
-    g.fillRoundedRectangle (r.toFloat(), 4.0f);
-    g.setColour (line);
-    g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 4.0f, 1.0f);
-    auto t = r.reduced (10, 8).removeFromTop (14);
-    g.setColour (off ? dim : juce::Colours::white);
-    g.setFont (juce::FontOptions (10.5f, juce::Font::bold));
-    g.drawText (title, t, juce::Justification::centredLeft, false);
-    g.setColour (dim);
-    g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
-    g.drawText (note, t, juce::Justification::centredRight, false);
+    const juce::Colour ink { 0xffeeeee8 }, body { 0xff121213 };
+    const auto tone = proc.getTone();
+    const bool pcm = d10::isPcmPartial (tone, partial);
+    const bool perf = proc.getMode() == D10Processor::performance;
+
+    // Glossy black body.
+    auto all = pgBand.getUnion (pgArea).expanded (16, 10);
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff1d1d1f), 0, (float) all.getY(), body, 0, (float) all.getBottom(), false));
+    g.fillRect (all);
+    g.setColour (juce::Colours::white.withAlpha (0.05f));
+    g.fillRect (all.removeFromTop (2));
+
+    // Display band: LCD on the left, logo on the right.
+    auto lcdR = pgLcd.toFloat();
+    g.setColour (juce::Colour (0xff050505));
+    g.fillRoundedRectangle (lcdR.expanded (5.0f), 3.0f);
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xffbcd650), 0, lcdR.getY(), juce::Colour (0xff97b532), 0, lcdR.getBottom(), false));
+    g.fillRect (lcdR);
+    juce::String l1, l2;
+    if (lastSpot >= 0)
+    {
+        const auto& sp = spots[lastSpot];
+        const int field = d10::findPartialField (sp.offset);
+        const int v = partialParam (field);
+        l1 << "P" << (partial + 1) << " " << groupOf (lastSpot) << " " << juce::String (sp.label).removeCharacters (" ");
+        if (sp.offset == pp::pcmWave)
+            l2 << (v + 1) << " " << d10::pcmName ((partialParam (d10::findPartialField (pp::waveform)) >> 1) & 1, v);
+        else
+            l2 = d10::display (d10::partialFields()[(size_t) field], v);
+    }
+    else
+    {
+        l1 << (perf ? (proc.getPart() == 0 ? "UPPER" : "LOWER") : "PART " + juce::String (proc.getPart() + 1))
+           << "  PARTIAL " << (partial + 1) << (pcm ? " PCM" : " SYN");
+        l2 = proc.getToneName();
+    }
+    g.setColour (lcdInk);
+    g.setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 19.0f, juce::Font::bold));
+    g.drawText (l1.substring (0, 24), lcdR.reduced (10, 4).removeFromTop (lcdR.getHeight() * 0.5f - 2), juce::Justification::centredLeft, false);
+    g.drawText (l2.substring (0, 24), lcdR.reduced (10, 4).removeFromBottom (lcdR.getHeight() * 0.5f - 2), juce::Justification::centredLeft, false);
+    // Partial indicators printed under the LCD.
+    g.setFont (juce::FontOptions (8.5f, juce::Font::bold));
+    for (int i = 0; i < 4; ++i)
+    {
+        auto t = juce::Rectangle<float> (lcdR.getX() + 40.0f + (float) i * 80.0f, lcdR.getBottom() + 5.0f, 40.0f, 10.0f);
+        g.setColour (i == partial ? ink : dim);
+        g.drawText ("P" + juce::String (i + 1), t, juce::Justification::centred, false);
+        if (i == partial)
+            g.fillRect (t.getCentreX() - 10.0f, t.getBottom() + 1.0f, 20.0f, 1.5f);
+    }
+    {
+        auto logo = pgBand.toFloat().withTrimmedLeft (pgLcd.getRight() - pgBand.getX() + 40.0f).reduced (8.0f, 6.0f);
+        juce::GlyphArrangement ga;
+        ga.addLineOfText (juce::FontOptions (54.0f, juce::Font::bold), "LA-10 PG", 0, 0);
+        juce::Path path;
+        ga.createPath (path);
+        const auto pb = path.getBounds();
+        path.applyTransform (juce::AffineTransform::translation (logo.getRight() - pb.getRight(), logo.getBottom() - 4.0f - pb.getBottom()));
+        g.setColour (ink);
+        g.strokePath (path, juce::PathStrokeType (1.6f));
+        g.setFont (juce::FontOptions (11.0f, juce::Font::bold | juce::Font::italic));
+        g.drawText ("LINEAR  SYNTHESIZER  PROGRAMMER", juce::Rectangle<float> (path.getBounds().getX() - 260.0f, path.getBounds().getY() - 2.0f, 250.0f, 14.0f),
+                    juce::Justification::centredRight, false);
+    }
+
+    // Stepped frame around the faders, white rule like the printed panel.
+    const float gx = (float) (pgArea.getRight() - pgColW * 23), cw = (float) pgColW, rh = (float) pgRowH;
+    const float y0 = (float) pgArea.getY(), right = (float) pgArea.getRight() + 4.0f;
+    juce::Path frame;
+    frame.startNewSubPath (gx + 10 * cw - 6.0f, y0);
+    frame.lineTo (right, y0);
+    frame.lineTo (right, y0 + 3 * rh);
+    frame.lineTo (gx + 3 * cw - 6.0f, y0 + 3 * rh);
+    frame.lineTo (gx + 3 * cw - 6.0f, y0 + 2 * rh);
+    frame.lineTo (gx - 6.0f, y0 + 2 * rh);
+    frame.lineTo (gx - 6.0f, y0 + rh);
+    frame.lineTo (gx + 10 * cw - 6.0f, y0 + rh);
+    frame.closeSubPath();
+    g.setColour (ink.withAlpha (0.75f));
+    g.strokePath (frame, juce::PathStrokeType (1.2f));
+
+    // Group boxes above each run of faders.
+    g.setFont (juce::FontOptions (9.0f, juce::Font::bold));
+    for (const auto& gr : groups)
+    {
+        auto box = juce::Rectangle<float> (gx + (float) gr.col * cw + 3.0f, y0 + (float) gr.row * rh + 5.0f, (float) gr.count * cw - 6.0f, 13.0f);
+        const bool dimmed = pcm && (juce::String (gr.name) == "TVF" || (juce::String (gr.name) == "TVF ENV"));
+        g.setColour (ink.withAlpha (dimmed ? 0.3f : 0.9f));
+        g.drawRect (box, 1.0f);
+        g.drawText (gr.name, box, juce::Justification::centred, false);
+    }
+
+    // Button captions.
+    auto caption = [&g, ink] (juce::Rectangle<int> b, const juce::String& above, const juce::String& below)
+    {
+        g.setColour (ink);
+        g.setFont (juce::FontOptions (8.5f, juce::Font::bold));
+        if (above.isNotEmpty())
+            g.drawText (above, b.withY (b.getY() - 14).withHeight (12).expanded (12, 0), juce::Justification::centred, false);
+        if (below.isNotEmpty())
+            g.drawText (below, b.withY (b.getBottom() + 2).withHeight (12).expanded (12, 0), juce::Justification::centred, false);
+    };
+    caption (upperButton.getBounds(), "UPPER", "");
+    caption (lowerButton.getBounds(), "LOWER", "");
+    caption (upperButton.getBounds().getUnion (lowerButton.getBounds()).translated (0, -14), "COMMON SELECT", "");
+    caption (muteButton.getBounds(), "PARTIAL", "MUTE");
+    for (int i = 0; i < 4; ++i)
+        caption (partialSelect[(size_t) i].getBounds(), "", juce::String (i + 1));
+    caption (partialSelect[0].getBounds().getUnion (partialSelect[3].getBounds()), "PARTIAL SELECT", "");
+    caption (pcmBox.getBounds(), "PCM WAVE  (BANK FROM WF)", "");
+    caption (requestButton.getBounds().translated (0, -12), "PARAMETER", "");
+    caption (requestButton.getBounds(), "REQUEST", "GET");
+    caption (manualButton.getBounds(), "MANUAL", "SEND");
+
 }
 
 void D10Editor::paintStructure (juce::Graphics& g, juce::Rectangle<float> r, int value)
@@ -1097,25 +1150,7 @@ void D10Editor::paint (juce::Graphics& g)
     heading (s.removeFromTop (18), "LIBRARY  (DOUBLE-CLICK TO LOAD)");
     box (s);
 
-    // Partial sections
-    const auto tone = proc.getTone();
-    const bool pcm = d10::isPcmPartial (tone, partial);
-    const auto partialName = "PARTIAL " + juce::String (partial + 1);
-    paintSection (g, secWg, "WG  -  PITCH", pcm ? "PCM" : "SYNTH", false);
-    paintSection (g, secPenv, "PITCH ENV  /  LFO", partialName, false);
-    paintSection (g, secTva, "TVA  -  LEVEL", partialName, false);
-    paintSection (g, secTvf, "TVF  -  FILTER", pcm ? "NOT USED BY PCM" : partialName, pcm);
-    paintSection (g, secFenv, "TVF ENV", pcm ? "NOT USED BY PCM" : partialName, pcm);
-    paintSection (g, secTools, "COPY PARTIAL " + juce::String (partial + 1), "", false);
-    {
-        auto t = secTools.reduced (12).withTrimmedTop (78);
-        g.setColour (dim);
-        g.setFont (juce::FontOptions (11.0f));
-        g.drawFittedText ("Copies every parameter of this partial onto another one; each change goes to the D-10 as a DT1.\n\n"
-                          "Partial on/off is in TONE - COMMON. Partials set to PCM by the Structure ignore the filter, "
-                          "its envelope, the pulse width and the square/saw choice.",
-                          t, juce::Justification::topLeft, 8);
-    }
+    paintProgrammer (g);
 
     g.setColour (juce::Colour (0xff0f1012));
     g.fillRect (getLocalBounds().removeFromBottom (26));
@@ -1123,41 +1158,20 @@ void D10Editor::paint (juce::Graphics& g)
 
 void D10Editor::paintOverChildren (juce::Graphics& g)
 {
-    // Partial tabs: type badge, name, what it plays, on/off lamp.
     const auto tone = proc.getTone();
-    for (int i = 0; i < 4; ++i)
+    const bool perf = proc.getMode() == D10Processor::performance;
+    // LEDs: partial select shows the partial in edit, mute shows whether it sounds, common select the part.
+    auto led = [&g] (juce::Rectangle<int> b, bool on)
     {
-        auto r = partialTabs[(size_t) i].getBounds().toFloat();
-        g.setColour (card);
-        g.fillRoundedRectangle (r, 4.0f);
-        g.setColour (i == partial ? juce::Colour (0xffe9e9e4) : line);
-        g.drawRoundedRectangle (r.reduced (i == partial ? 1.0f : 0.5f), 4.0f, i == partial ? 2.0f : 1.0f);
-        const bool isPcm = d10::isPcmPartial (tone, i);
-        auto badge = juce::Rectangle<float> (r.getX() + 10, r.getCentreY() - 13, 26, 26);
-        g.setColour (isPcm ? pcm : synth);
-        g.fillRoundedRectangle (badge, 3.0f);
-        g.setColour (juce::Colour (0xff111111));
-        g.setFont (juce::FontOptions (14.0f, juce::Font::bold));
-        g.drawText (isPcm ? "P" : "S", badge, juce::Justification::centred, false);
-        const int base = d10::partialBase (i);
-        const int wave = tone[(size_t) (base + pp::waveform)];
-        juce::String what = isPcm ? "PCM " + juce::String ((wave >> 1) + 1) + "-" + juce::String (tone[(size_t) (base + pp::pcmWave)] + 1) + " "
-                                        + d10::pcmName ((wave >> 1) & 1, tone[(size_t) (base + pp::pcmWave)])
-                                  : juce::String ("SYNTH  ") + ((wave & 1) ? "SAW" : "SQUARE");
-        const auto st = d10::structure (tone[(size_t) (i < 2 ? d10::common::structure12 : d10::common::structure34)]);
-        if (st.pairing != d10::Structure::mixed && st.pairing != d10::Structure::stereo)
-            what << "  RING";
-        auto txt = r.withTrimmedLeft (46).withTrimmedRight (26);
-        g.setColour (juce::Colours::white);
-        g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
-        g.drawText ("PARTIAL " + juce::String (i + 1), txt.removeFromTop (r.getHeight() * 0.5f).withTrimmedTop (6), juce::Justification::bottomLeft, false);
-        g.setColour (dim);
-        g.setFont (juce::FontOptions (10.0f));
-        g.drawText (what, txt.withTrimmedTop (2), juce::Justification::topLeft, true);
-        const bool on = (tone[d10::common::mute] >> i) & 1;
         g.setColour (on ? red : juce::Colour (0xff3a1210));
-        g.fillEllipse (r.getRight() - 20, r.getCentreY() - 6, 12, 12);
-    }
+        g.fillEllipse ((float) b.getRight() - 12.0f, (float) b.getCentreY() - 3.0f, 6.0f, 6.0f);
+    };
+    for (int i = 0; i < 4; ++i)
+        led (partialSelect[(size_t) i].getBounds(), i == partial);
+    led (muteButton.getBounds(), (tone[d10::common::mute] >> partial) & 1);
+    led (upperButton.getBounds(), perf && proc.getPart() == 0);
+    led (lowerButton.getBounds(), perf && proc.getPart() == 1);
+
     // MIDI activity lamps in the toolbar.
     auto lamp = [&g] (float x, bool on, const juce::String& t)
     {

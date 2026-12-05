@@ -3,8 +3,8 @@
 #include "PluginProcessor.h"
 
 // Panel: a strip after the D-10's own panel (sliders, yellow-green LCD, buttons, the LA block diagram),
-// the editor toolbar, then the tone: Common and the patch on the left, the four partials as tabs and
-// the partial's sections (WG, pitch envelope, TVA, TVF, TVF envelope) on the right.
+// the editor toolbar, then the tone: Common and the patch on the left, and on the right the partial in
+// edit as a programmer in the style of the PG-1000 (three rows of numbered faders, LCD, select buttons).
 namespace d10ui
 {
 inline const juce::Colour panel { 0xff1c1d1f }, face { 0xff232427 }, card { 0xff2b2c30 }, line { 0xff47494f },
@@ -20,31 +20,25 @@ public:
     void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&, bool over, bool down) override;
     juce::Font getTextButtonFont (juce::TextButton&, int height) override { return juce::FontOptions (juce::jmin (12.0f, height * 0.5f), juce::Font::bold); }
     void drawComboBox (juce::Graphics&, int w, int h, bool down, int, int, int, int, juce::ComboBox&) override;
+    void drawLinearSlider (juce::Graphics&, int x, int y, int w, int h, float pos, float minPos, float maxPos,
+                           juce::Slider::SliderStyle, juce::Slider&) override;
+    int getSliderThumbRadius (juce::Slider&) override { return 8; }
     juce::Font getComboBoxFont (juce::ComboBox&) override { return juce::FontOptions (12.0f); }
 };
 
-// One parameter: name above, knob, value below.
-class ParamKnob : public juce::Component
+// One PG-1000 style fader: name above, numbered square on the track, value below.
+class PgSlider : public juce::Component
 {
 public:
-    ParamKnob();
+    explicit PgSlider (int number);
     void attach (juce::AudioProcessorValueTreeState&, const juce::String& paramId, const juce::String& label);
     void resized() override;
     void paint (juce::Graphics&) override;
-    juce::Slider knob;
+    juce::Slider slider;
+    std::function<void()> onTouch;
 private:
     juce::String label;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
-};
-
-// Envelope drawing from four times and the levels of the partial in edit.
-class EnvelopeView : public juce::Component
-{
-public:
-    std::function<std::vector<juce::Point<float>>()> points;   // x in time units, y 0-1
-    juce::Colour colour { d10ui::synth };
-    bool sustainMarker = true;
-    void paint (juce::Graphics&) override;
 };
 
 class D10Editor : public juce::AudioProcessorEditor,
@@ -74,7 +68,8 @@ private:
     int partialParam (int field) const;
     void paintFront (juce::Graphics&, juce::Rectangle<int>);
     void paintStructure (juce::Graphics&, juce::Rectangle<float>, int value);
-    void paintSection (juce::Graphics&, juce::Rectangle<int>, const juce::String& title, const juce::String& note, bool off);
+    void paintProgrammer (juce::Graphics&);
+    void touched (int spot);
 
     D10Processor& proc;
     D10LookAndFeel lnf;
@@ -111,16 +106,16 @@ private:
         void listBoxItemDoubleClicked (int row, const juce::MouseEvent&) override;
     } libraryModel;
 
-    // partials
-    std::array<juce::TextButton, 4> partialTabs;
+    // partial in edit: the PG-1000 style programmer
     int partial = 0;
-    juce::ComboBox waveBox, pcmBox;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> waveAtt, pcmAtt;
-    juce::OwnedArray<ParamKnob> knobs;   // every knob of the partial sections
-    std::vector<std::pair<int, juce::Rectangle<int>>> knobPlaces;   // partial field, bounds
-    EnvelopeView pitchEnv, tvaEnv, tvfEnv;
-    std::array<juce::TextButton, 4> copyTo;
-    juce::Rectangle<int> secWg, secPenv, secTva, secTvf, secFenv, secTools;
+    juce::ComboBox pcmBox;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> pcmAtt;
+    juce::OwnedArray<PgSlider> faders;   // one per entry of the fader table, same order
+    juce::TextButton lowerButton, upperButton, muteButton, requestButton, manualButton;
+    std::array<juce::TextButton, 4> partialSelect;
+    int lastSpot = -1;                   // fader touched last, shown on the LCD
+    juce::Rectangle<int> pgArea, pgBand, pgLcd;
+    int pgColW = 48, pgRowH = 200;
 
     juce::Label statusLabel;
     juce::String lastStatus;
