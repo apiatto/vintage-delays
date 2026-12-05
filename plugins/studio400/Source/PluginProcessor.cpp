@@ -60,8 +60,19 @@ Studio400Processor::Studio400Processor()
     options.osxLibrarySubFolder = "Application Support";
     appProperties.setStorageParameters (options);
     sysexChannel = juce::jlimit (1, 16, appProperties.getUserSettings()->getIntValue ("sysexChannel", 1));
+    for (int i = 0; i < numAutoSlots; ++i)
+    {
+        autoPending[(size_t) i] = -1.0f;
+        auto* p = new juce::AudioParameterFloat (juce::ParameterID ("auto" + juce::String (i + 1), 1), "Auto " + juce::String (i + 1),
+                                                 juce::NormalisableRange<float> (0.0f, 1.0f), 0.0f);
+        addParameter (p);
+        autoParams[(size_t) i] = p;
+        autoListeners.push_back (std::make_unique<AutoListener> (*this, i));
+        p->addListener (autoListeners.back().get());
+    }
     openPortsFromSettings();
 
+    quietUntilMs = juce::Time::getMillisecondCounterHiRes() + 1500.0;
     juce::Timer::startTimerHz (30);
     juce::HighResolutionTimer::startTimer (senderIntervalMs);
 }
@@ -70,6 +81,8 @@ Studio400Processor::~Studio400Processor()
 {
     juce::HighResolutionTimer::stopTimer();
     juce::Timer::stopTimer();
+    for (int i = 0; i < numAutoSlots; ++i)
+        autoParams[(size_t) i]->removeListener (autoListeners[(size_t) i].get());
     if (midiIn != nullptr)
         midiIn->stop();
     const juce::SpinLock::ScopedLockType lock (portLock);
@@ -269,6 +282,7 @@ void Studio400Processor::setValue (int module, int parameter, int value)
             return;
         m.values[(size_t) parameter] = value;
     }
+    reflectInAuto (module, parameter);
     if (! isOutputOpen())
         return;
     // 18h addresses a byte of the module's block (verified 5/12 with 17h: Delay Time is parameters 6 and 7,
@@ -294,6 +308,79 @@ int Studio400Processor::getValue (int module, int parameter) const
     if (const auto* fx = m.fx())
         return s400::readParam (fx, m.values, parameter);
     return parameter >= 0 && parameter < (int) m.values.size() ? m.values[(size_t) parameter] : 0;
+}
+
+void Studio400Processor::AutoListener::parameterValueChanged (int, float v)
+{
+    // Any thread (the host's automation): only noted here, applied on the message thread.
+    if (! owner.updatingAutoFromEditor)
+        owner.autoPending[(size_t) slot] = v;
+}
+
+std::pair<int, int> Studio400Processor::rangeFor (int module, int parameter) const
+{
+    auto r = s400::rangeOf (getKind (module, parameter));
+    if (getKind (module, parameter) == s400::ValueKind::ms16 && module >= 0 && module < (int) modules.size()
+        && s400::maxDelayMs (modules[(size_t) module].fx()) > 0)
+        r.hi = s400::maxDelayMs (modules[(size_t) module].fx());
+    return { r.lo, r.hi };
+}
+
+void Studio400Processor::applyAutomation()
+{
+    // The values a host restores with a project are not sent: only moves after loading are.
+    const bool settling = juce::Time::getMillisecondCounterHiRes() - quietUntilMs < 0.0;
+    for (int i = 0; i < numAutoSlots; ++i)
+    {
+        const float v = autoPending[(size_t) i].exchange (-1.0f);
+        if (settling) continue;
+        const auto a = autoSlots[(size_t) i];
+        if (v < 0.0f || a.module < 0 || a.module >= (int) modules.size())
+            continue;
+        const auto [lo, hi] = rangeFor (a.module, a.parameter);
+        applyingAutomation = true;
+        setValue (a.module, a.parameter, lo + juce::roundToInt (v * (float) (hi - lo)));
+        applyingAutomation = false;
+        autoChanged = true;   // the editor shows the new value
+    }
+    if (autoChanged) { autoChanged = false; sendChangeMessage(); }
+}
+
+void Studio400Processor::reflectInAuto (int module, int parameter)
+{
+    const int slot = autoSlotOf (module, parameter);
+    if (slot < 0 || applyingAutomation)
+        return;
+    const auto [lo, hi] = rangeFor (module, parameter);
+    const float norm = hi > lo ? (float) (getValue (module, parameter) - lo) / (float) (hi - lo) : 0.0f;
+    if (std::abs (autoParams[(size_t) slot]->get() - norm) < 1.0e-6f)
+        return;
+    updatingAutoFromEditor = true;
+    autoParams[(size_t) slot]->setValueNotifyingHost (norm);
+    updatingAutoFromEditor = false;
+    autoChanged = true;
+}
+
+void Studio400Processor::assignAuto (int slot, int module, int parameter)
+{
+    if (slot < 0 || slot >= numAutoSlots)
+        return;
+    // One parameter drives at most one slot.
+    for (auto& a : autoSlots)
+        if (a.module == module && a.parameter == parameter)
+            a = {};
+    autoSlots[(size_t) slot] = module < 0 ? AutoSlot {} : AutoSlot { module, parameter };
+    if (module >= 0)
+        reflectInAuto (module, parameter);
+    sendChangeMessage();
+}
+
+int Studio400Processor::autoSlotOf (int module, int parameter) const
+{
+    for (int i = 0; i < numAutoSlots; ++i)
+        if (autoSlots[(size_t) i].module == module && autoSlots[(size_t) i].parameter == parameter)
+            return i;
+    return -1;
 }
 
 s400::ValueKind Studio400Processor::getKind (int module, int parameter) const
@@ -407,6 +494,8 @@ void Studio400Processor::timerCallback()
     }
     for (const auto& raw : batch)
         handle (sx::parse (static_cast<const uint8_t*> (raw.getData()), raw.getSize()), raw);
+
+    applyAutomation();
 
     const auto now = juce::Time::getMillisecondCounterHiRes();
     if (regetAtMs > 0.0 && now >= regetAtMs)
@@ -695,6 +784,15 @@ void Studio400Processor::getStateInformation (juce::MemoryBlock& dest)
         c.setProperty ("values", v.joinIntoString (" "), nullptr);
         t.appendChild (c, nullptr);
     }
+    for (int i = 0; i < numAutoSlots; ++i)
+        if (autoSlots[(size_t) i].module >= 0)
+        {
+            juce::ValueTree a ("Auto");
+            a.setProperty ("slot", i, nullptr);
+            a.setProperty ("module", autoSlots[(size_t) i].module, nullptr);
+            a.setProperty ("parameter", autoSlots[(size_t) i].parameter, nullptr);
+            t.appendChild (a, nullptr);
+        }
     juce::MemoryOutputStream out (dest, false);
     t.writeToStream (out);
 }
@@ -709,8 +807,17 @@ void Studio400Processor::setStateInformation (const void* data, int size)
     programName = t.getProperty ("name").toString();
     programKnown = t.getProperty ("known", false);
     modules.clear();
+    autoSlots = {};
+    quietUntilMs = juce::Time::getMillisecondCounterHiRes() + 1500.0;
     for (const auto& c : t)
     {
+        if (c.hasType ("Auto"))
+        {
+            const int slot = c.getProperty ("slot", -1);
+            if (slot >= 0 && slot < numAutoSlots)
+                autoSlots[(size_t) slot] = { (int) c.getProperty ("module", -1), (int) c.getProperty ("parameter", -1) };
+            continue;
+        }
         ModuleState m;
         m.classId = c.getProperty ("class");
         m.effectId = c.getProperty ("effect");

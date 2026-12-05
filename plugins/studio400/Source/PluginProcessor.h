@@ -101,6 +101,16 @@ public:
     juce::String takeStatus();   // message thread: the latest event worth showing
     std::atomic<bool> midiInActivity { false }, midiOutActivity { false };
 
+    // Automation from the host: eight slots ("Auto 1-8"), each pointed at one parameter of one module.
+    // A move of the slot sends that parameter to the unit (18h), like turning its knob.
+    static constexpr int numAutoSlots = 8;
+    struct AutoSlot { int module = -1, parameter = -1; };
+    void assignAuto (int slot, int module, int parameter);   // module -1 clears the slot
+    int autoSlotOf (int module, int parameter) const;         // -1 when not assigned
+    AutoSlot getAutoSlot (int slot) const { return autoSlots[(size_t) slot]; }
+    void applyAutomationForTest() { quietUntilMs = 0.0; applyAutomation(); }
+    juce::AudioParameterFloat* getAutoParameter (int slot) const { return autoParams[(size_t) slot]; }
+
     // For tests.
     void stopSenderThreadForTest() { juce::HighResolutionTimer::stopTimer(); }
     void runSenderTick (double nowMs) { senderTick (nowMs); }
@@ -109,6 +119,23 @@ public:
     void applyIncomingForTest() { timerCallback(); }
 
 private:
+    struct AutoListener : juce::AudioProcessorParameter::Listener
+    {
+        Studio400Processor& owner; int slot;
+        AutoListener (Studio400Processor& o, int s) : owner (o), slot (s) {}
+        void parameterValueChanged (int, float v) override;
+        void parameterGestureChanged (int, bool) override {}
+    };
+    std::array<juce::AudioParameterFloat*, numAutoSlots> autoParams {};
+    std::array<AutoSlot, numAutoSlots> autoSlots {};
+    std::array<std::atomic<float>, numAutoSlots> autoPending;
+    std::vector<std::unique_ptr<AutoListener>> autoListeners;
+    bool updatingAutoFromEditor = false, autoChanged = false, applyingAutomation = false;
+    double quietUntilMs = 0.0;
+    void applyAutomation();
+    void reflectInAuto (int module, int parameter);
+    std::pair<int, int> rangeFor (int module, int parameter) const;
+
     void timerCallback() override;
     void hiResTimerCallback() override { senderTick (juce::Time::getMillisecondCounterHiRes()); }
     void senderTick (double nowMs);

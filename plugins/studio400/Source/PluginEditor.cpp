@@ -100,11 +100,15 @@ ParamKnob::ParamKnob()
     knob.setRotaryParameters (juce::MathConstants<float>::pi * 1.25f, juce::MathConstants<float>::pi * 2.75f, true);
     knob.onValueChange = [this] { if (onChange) onChange ((int) knob.getValue()); repaint(); };
     knob.onDragStart = [this] { if (onSelect) onSelect(); };
+    knob.addMouseListener (this, false);   // right-click on the knob opens the automation menu
+    knob.setPopupMenuEnabled (false);
+    knob.setTooltip ("Right-click: control this parameter from Logic (Auto 1-8)");
     addAndMakeVisible (knob);
 }
 
-void ParamKnob::set (const juce::String& n, int value, bool sel, s400::ValueKind k, int maxValue)
+void ParamKnob::set (const juce::String& n, int value, bool sel, s400::ValueKind k, int maxValue, int slot)
 {
+    autoSlot = slot;
     name = n;
     selected = sel;
     kind = k;
@@ -131,9 +135,19 @@ void ParamKnob::paint (juce::Graphics& g)
     g.setColour (green);
     g.setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 12.0f, juce::Font::plain));
     g.drawText (juce::String (s400::formatValue (kind, (int) knob.getValue())), 0, 62, getWidth(), 14, juce::Justification::centred);
+    if (autoSlot >= 0)
+    {
+        g.setColour (amber);
+        g.setFont (juce::FontOptions (9.0f, juce::Font::bold));
+        g.drawText ("A" + juce::String (autoSlot + 1), getWidth() - 20, 0, 20, 10, juce::Justification::right);
+    }
 }
 
-void ParamKnob::mouseDown (const juce::MouseEvent&) { if (onSelect) onSelect(); }
+void ParamKnob::mouseDown (const juce::MouseEvent& e)
+{
+    if (e.mods.isPopupMenu()) { if (onAssignMenu) onAssignMenu(); return; }
+    if (e.eventComponent == this && onSelect) onSelect();
+}
 
 //==============================================================================
 namespace
@@ -329,6 +343,13 @@ std::vector<Studio400Editor::Param> Studio400Editor::paramsOf (int module) const
     return out;
 }
 
+juce::String Studio400Editor::paramName (int module, int number) const
+{
+    for (const auto& p : paramsOf (module))
+        if (p.number == number) return p.name;
+    return "P" + juce::String (number);
+}
+
 int Studio400Editor::pagesOf (int module) const
 {
     int pages = 1;
@@ -440,6 +461,30 @@ void Studio400Editor::rebuild()
             const int number = p.number;
             const int page = p.page;
             k->onChange = [this, number] (int v) { proc.setValue (selectedModule, number, v); repaint(); };
+            k->onAssignMenu = [this, number]
+            {
+                juce::PopupMenu menu;
+                const int current = proc.autoSlotOf (selectedModule, number);
+                for (int i = 0; i < Studio400Processor::numAutoSlots; ++i)
+                {
+                    const auto a = proc.getAutoSlot (i);
+                    juce::String label = "Auto " + juce::String (i + 1);
+                    if (a.module >= 0 && i != current)
+                        label << "  (now M" << (a.module + 1) << " " << paramName (a.module, a.parameter) << ")";
+                    menu.addItem (i + 1, label, true, i == current);
+                }
+                menu.addSeparator();
+                menu.addItem (100, "No automation", current >= 0);
+                const int module = selectedModule;
+                menu.showMenuAsync (juce::PopupMenu::Options(), [this, module, number, current] (int r)
+                {
+                    if (r >= 1 && r <= Studio400Processor::numAutoSlots)
+                        proc.assignAuto (r - 1, module, number);
+                    else if (r == 100 && current >= 0)
+                        proc.assignAuto (current, -1, -1);
+                    refreshValues();
+                });
+            };
             k->onSelect = [this, number, page]
             {
                 lcdPage = page;
@@ -471,7 +516,8 @@ void Studio400Editor::refreshValues()
         {
             const int n = shownParams[i].number;
             knobs[(int) i]->set (shownParams[i].name, proc.getValue (selectedModule, n), n == selectedNumber,
-                                 proc.getKind (selectedModule, n), s400::maxDelayMs (m.fx()));
+                                 proc.getKind (selectedModule, n), s400::maxDelayMs (m.fx()),
+                                 proc.autoSlotOf (selectedModule, n));
         }
         if (m.isEffect())
             for (int i = 0; i < s400::numFxTypes; ++i)

@@ -28,17 +28,19 @@ class ParamKnob : public juce::Component
 {
 public:
     ParamKnob();
-    void set (const juce::String& name, int value, bool selected, s400::ValueKind kind = s400::ValueKind::raw, int maxValue = 0);
+    void set (const juce::String& name, int value, bool selected, s400::ValueKind kind = s400::ValueKind::raw, int maxValue = 0, int autoSlot = -1);
     void resized() override;
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
     std::function<void (int)> onChange;
     std::function<void()> onSelect;
+    std::function<void()> onAssignMenu;   // right-click: assign to an automation slot
     juce::Slider knob;
 private:
     juce::String name;
     bool selected = false;
     s400::ValueKind kind = s400::ValueKind::raw;
+    int autoSlot = -1;
 };
 
 class Studio400Editor : public juce::AudioProcessorEditor,
@@ -58,6 +60,7 @@ private:
     struct Param { int number = 0, page = 1; juce::String name; };
     std::vector<Param> paramsOf (int module) const;
     int pagesOf (int module) const;
+    juce::String paramName (int module, int number) const;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void timerCallback() override;
     void rebuild();

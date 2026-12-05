@@ -129,6 +129,25 @@ int main()
             CHECK (out.size() == total && proc.getValue (2, 6) == 700);
             f.deleteFile();
         }
+        // Automation slots: Auto 1 on Delay Time (two bytes), set by the host, sent to the unit.
+        {
+            std::vector<sx::Bytes> out;
+            proc.setMidiOutputForTest ([&out] (const juce::MidiMessage& mm) { out.emplace_back (mm.getRawData(), mm.getRawData() + mm.getRawDataSize()); });
+            for (int t = 0; t < 400; ++t) proc.runSenderTick (3.0e9 + t * 1000.0);
+            out.clear();
+            proc.assignAuto (0, 2, 6);
+            CHECK (proc.autoSlotOf (2, 6) == 0);
+            CHECK (std::abs (proc.getAutoParameter (0)->get() - (float) proc.getValue (2, 6) / 700.0f) < 0.01f);
+            proc.getAutoParameter (0)->setValueNotifyingHost (0.5f);
+            proc.applyAutomationForTest();
+            for (int t = 0; t < 10; ++t) proc.runSenderTick (4.0e9 + t * 1000.0);
+            CHECK (proc.getValue (2, 6) == 350 && out.size() == 2);
+            // Turning the knob in the editor moves the slot too.
+            proc.setValue (2, 6, 700);
+            CHECK (std::abs (proc.getAutoParameter (0)->get() - 1.0f) < 0.001f);
+            proc.assignAuto (0, -1, -1);
+            CHECK (proc.autoSlotOf (2, 6) == -1);
+        }
     }
 
     std::printf ("%d checks, %d failures\n", checks, failures);
