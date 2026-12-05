@@ -72,6 +72,7 @@ private:
     void paintHeader (juce::Graphics&);
     void layoutModuleTabs();
     juce::String routingText() const;
+    void paintRouting (juce::Graphics&, juce::Rectangle<float>) const;   // IN > modules > OUT, like the unit's Effect Routing Matrix
 
     Studio400Processor& proc;
     Studio400LookAndFeel lnf;

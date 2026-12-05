@@ -797,14 +797,14 @@ void Studio400Editor::paintHeader (juce::Graphics& g)
     int fx = 0;
     for (const auto& m : mods)
         if (m.isEffect()) line1 << (fx > 0 ? " " : "") << ++fx << ":" << s400::shortFxName (m.effectId);
-    const int textW = (int) r.getWidth() - 300;
+    const int textW = (int) r.getWidth() - 456;
     g.setFont (juce::FontOptions (mono, 19.0f, juce::Font::bold));
     g.drawText (line1.isNotEmpty() ? line1 : juce::String ("Not read yet: press GET"), x0 + 92, y0 + 3, textW, 24, juce::Justification::left);
 
     // Line 2: program name (the number and name come from LOAD or a Program Change; GET alone does not give them).
     juce::String name = proc.getProgramName();
     if (number < 0)
-        name = mods.empty() ? "" : "Name and number: choose the program on the left and press LOAD";
+        name = mods.empty() ? "" : "Name: choose the program, press LOAD";
     else if (name.isEmpty())
         name = "(name not read)";
     g.setFont (juce::FontOptions (mono, 13.0f, juce::Font::bold));
@@ -823,10 +823,76 @@ void Studio400Editor::paintHeader (juce::Graphics& g)
     g.setFont (juce::FontOptions (mono, 9.5f, juce::Font::bold));
     for (int i = 0; i < 4; ++i)
     {
-        const float bx = r.getRight() - 190.0f, by = r.getY() + 8.0f + i * 11.0f;
-        g.drawText ("GAIN " + juce::String (i + 1), (int) bx - 10, (int) by - 2, 44, 10, juce::Justification::left);
-        const auto bar = juce::Rectangle<float> (bx + 36.0f, by, 140.0f, 6.0f);
+        const float bx = r.getRight() - 352.0f, by = r.getY() + 10.0f + i * 14.0f;
+        g.drawText ("GAIN" + juce::String (i + 1), (int) bx, (int) by - 2, 34, 10, juce::Justification::left);
+        const auto bar = juce::Rectangle<float> (bx + 34.0f, by, 50.0f, 6.0f);
         g.drawRect (bar, 1.0f);
-        g.fillRect (bar.withWidth (140.0f * juce::jlimit (0, 100, levels[(size_t) i]) / 100.0f));
+        g.fillRect (bar.withWidth (50.0f * juce::jlimit (0, 100, levels[(size_t) i]) / 100.0f));
+    }
+    paintRouting (g, { r.getRight() - 258.0f, r.getY() + 4.0f, 252.0f, r.getHeight() - 8.0f });
+}
+
+namespace
+{
+    // Which jacks a mode uses and which of them are stereo pairs, as drawn by the unit's
+    // Effect Routing Matrix (photos 5/12). Index = raw value. Pair p = jacks p and p+1.
+    struct Jacks { int used; int pairs; };   // bit masks, bit 0 = jack 1
+    const Jacks inJacks[9]  = { {1,0}, {3,0}, {3,0}, {3,1}, {7,2}, {7,1}, {15,0}, {15,1}, {15,5} };
+    const Jacks outJacks[9] = { {1,0}, {3,0}, {3,0}, {3,1}, {7,2}, {15,0}, {15,1}, {15,5}, {15,5} };
+}
+
+void Studio400Editor::paintRouting (juce::Graphics& g, juce::Rectangle<float> r) const
+{
+    using namespace s400ui;
+    const auto& mods = proc.getModules();
+    int in = -1, out = -1;
+    std::vector<const Studio400Processor::ModuleState*> fx;
+    for (const auto& m : mods)
+    {
+        if (m.isEffect()) fx.push_back (&m);
+        if (m.values.empty()) continue;
+        if (m.classId >= 0x07 && m.classId <= 0x0a) in = m.values[0];
+        if (m.classId >= 0x02 && m.classId <= 0x06) out = m.values[0];
+    }
+    const auto mono = juce::Font::getDefaultMonospacedFontName();
+    const float rowH = (r.getHeight() - 4.0f) / 4.0f;
+    auto rowY = [&] (int i) { return r.getY() + 2.0f + rowH * (i + 0.5f); };
+    const float inL = r.getX() + 24.0f, inR = r.getX() + 74.0f, boxL = inR + 4.0f, boxR = boxL + 54.0f, outL = boxR + 4.0f, outR = r.getRight() - 34.0f;
+    const auto faint = lcdInk.withAlpha (0.16f);
+    auto line = [&] (float x1, float x2, float y, bool on)
+    {
+        g.setColour (on ? lcdInk : faint);
+        if (on) { const float dash[] = { 5.0f, 2.5f }; g.drawDashedLine ({ x1, y, x2, y }, dash, 2, 1.6f); }
+        else g.drawLine (x1, y, x2, y, 1.0f);
+    };
+    g.setFont (juce::FontOptions (mono, 9.0f, juce::Font::bold));
+    const Jacks ij = in >= 0 && in < 9 ? inJacks[in] : Jacks { 0, 0 };
+    const Jacks oj = out >= 0 && out < 9 ? outJacks[out] : Jacks { 0, 0 };
+    for (int i = 0; i < 4; ++i)
+    {
+        const float y = rowY (i);
+        const bool inOn = (ij.used >> i) & 1, outOn = (oj.used >> i) & 1;
+        g.setColour (inOn ? lcdInk : faint);
+        g.drawText ("IN" + juce::String (i + 1), (int) r.getX(), (int) y - 6, 24, 12, juce::Justification::left);
+        line (inL, inR, y, inOn);
+        g.setColour (outOn ? lcdInk : faint);
+        g.drawText ("OUT" + juce::String (i + 1), (int) outR + 2, (int) y - 6, 32, 12, juce::Justification::right);
+        line (outL, outR, y, outOn);
+        // stereo pairs: a bar joining the two jacks, as on the unit
+        g.setColour (lcdInk);
+        if ((ij.pairs >> i) & 1) g.fillRect (inL - 1.0f, y, 2.0f, rowH);
+        if ((oj.pairs >> i) & 1) g.fillRect (outR - 1.0f, y, 2.0f, rowH);
+    }
+    // effect modules, top to bottom; crossed out when off (like the unit's matrix)
+    for (int i = 0; i < 4; ++i)
+    {
+        const auto box = juce::Rectangle<float> (boxL, rowY (i) - rowH * 0.42f, boxR - boxL, rowH * 0.84f);
+        if (i >= (int) fx.size()) { g.setColour (faint); g.drawRoundedRectangle (box, 3.0f, 1.0f); continue; }
+        const auto& m = *fx[(size_t) i];
+        const bool on = ! m.values.empty() && m.values[0] != 0;
+        g.setColour (lcdInk);
+        g.drawRoundedRectangle (box, 3.0f, 1.4f);
+        g.drawText (juce::String (i + 1) + ":" + s400::shortFxName (m.effectId), box.toNearestInt(), juce::Justification::centred);
+        if (! on) g.drawLine (box.getX() + 2.0f, box.getCentreY(), box.getRight() - 2.0f, box.getCentreY(), 1.4f);
     }
 }
