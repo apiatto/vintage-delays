@@ -103,10 +103,14 @@ ParamKnob::ParamKnob()
     addAndMakeVisible (knob);
 }
 
-void ParamKnob::set (const juce::String& n, int value, bool sel)
+void ParamKnob::set (const juce::String& n, int value, bool sel, s400::ValueKind k)
 {
     name = n;
     selected = sel;
+    kind = k;
+    const auto r = s400::rangeOf (k);
+    if ((int) knob.getMinimum() != r.lo || (int) knob.getMaximum() != r.hi)
+        knob.setRange (r.lo, r.hi, 1.0);
     knob.setValue (value, juce::dontSendNotification);
     repaint();
 }
@@ -125,7 +129,7 @@ void ParamKnob::paint (juce::Graphics& g)
     g.drawFittedText (name, 0, 48, getWidth(), 14, juce::Justification::centred, 1);
     g.setColour (green);
     g.setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 12.0f, juce::Font::plain));
-    g.drawText (juce::String ((int) knob.getValue()), 0, 62, getWidth(), 14, juce::Justification::centred);
+    g.drawText (juce::String (s400::formatValue (kind, (int) knob.getValue())), 0, 62, getWidth(), 14, juce::Justification::centred);
 }
 
 void ParamKnob::mouseDown (const juce::MouseEvent&) { if (onSelect) onSelect(); }
@@ -236,13 +240,10 @@ Studio400Editor::Studio400Editor (Studio400Processor& p) : AudioProcessorEditor 
     int index = 1;
     for (int i = 0; i < s400::numFxTypes; ++i)
         fxType.addItem (juce::String (s400::fxTypes[i].name) + "  (" + twoHex (s400::fxTypes[i].id) + "h)", index++);
-    fxType.onChange = [this]
-    {
-        const int i = fxType.getSelectedItemIndex();
-        if (i >= 0 && i < s400::numFxTypes)
-            proc.setValue (selectedModule, 1, s400::fxTypes[i].id);
-    };
-    fxType.setTooltip ("Effect type of the module: the unit loads it and the editor reads the module again");
+    // The module's effect comes from 26h. Parameter 1 (FX Type) holds the variation shown next to the effect
+    // name on the unit (22h = BrightHall on Dual Reverb), not the effect ID, so the list is read-only for now.
+    fxType.setEnabled (false);
+    fxType.setTooltip ("Effect of the module, as reported by the unit");
     addAndMakeVisible (fxType);
     viewport.setViewedComponent (&pageArea, false);
     viewport.setScrollBarsShown (true, false);
@@ -276,11 +277,13 @@ std::vector<Studio400Editor::Param> Studio400Editor::paramsOf (int module) const
             out.push_back ({ f->params[i].number, f->params[i].page, f->params[i].name });
         known = f->numParams;
     }
-    // Parameters the table does not name (Modifiers, In/Out modes, or more values than documented).
-    for (int i = known; i < (int) m.values.size(); ++i)
+    // Parameters the table does not name (Modifiers, In/Out modes, or more values than documented),
+    // addressed by their byte position in the block.
+    const int used = m.fx() != nullptr ? s400::bytesUsed (m.fx(), m.values.size()) : 0;
+    for (int i = used; i < (int) m.values.size(); ++i)
     {
         const int lastPage = known > 0 ? out[(size_t) known - 1].page : 0;
-        out.push_back ({ i, lastPage + (i - known) / 4 + 1, "P" + twoHex (i) });
+        out.push_back ({ i, lastPage + (i - used) / 4 + 1, "P" + twoHex (i) });
     }
     if (known == 0)
         for (auto& p : out)
@@ -314,9 +317,7 @@ void Studio400Editor::nudgeSelected (int delta)
     if (lcdSlot < 1 || lcdSlot > (int) page.size())
         return;
     const int n = page[(size_t) lcdSlot - 1].number;
-    const auto& v = proc.getModules()[(size_t) selectedModule].values;
-    const int current = n < (int) v.size() ? v[(size_t) n] : 0;
-    proc.setValue (selectedModule, n, current + delta);
+    proc.setValue (selectedModule, n, proc.getValue (selectedModule, n) + delta);
     refreshValues();
 }
 
@@ -396,8 +397,6 @@ void Studio400Editor::rebuild()
         const auto params = paramsOf (selectedModule);
         for (const auto& p : params)
         {
-            if (mods[(size_t) selectedModule].isEffect() && p.number == 1)
-                continue;   // FX Type is the combo box
             shownParams.push_back (p);
             auto* k = knobs.add (new ParamKnob());
             const int number = p.number;
@@ -433,11 +432,12 @@ void Studio400Editor::refreshValues()
         for (size_t i = 0; i < shownParams.size() && i < (size_t) knobs.size(); ++i)
         {
             const int n = shownParams[i].number;
-            knobs[(int) i]->set (shownParams[i].name, n < (int) m.values.size() ? m.values[(size_t) n] : 0, n == selectedNumber);
+            knobs[(int) i]->set (shownParams[i].name, proc.getValue (selectedModule, n), n == selectedNumber,
+                                 s400::kindIn (m.fx(), n, m.values.size()));
         }
-        if (m.isEffect() && m.values.size() > 1)
+        if (m.isEffect())
             for (int i = 0; i < s400::numFxTypes; ++i)
-                if (s400::fxTypes[i].id == m.values[1])
+                if (s400::fxTypes[i].id == m.effectId)
                     fxType.setSelectedItemIndex (i, juce::dontSendNotification);
     }
     for (int i = 0; i < 4; ++i)
@@ -669,9 +669,10 @@ void Studio400Editor::paintLcd (juce::Graphics& g, juce::Rectangle<float> r)
         if (i < (int) page.size())
         {
             const int n = page[(size_t) i].number;
-            const auto& v = mods[(size_t) selectedModule].values;
+            const auto& mm = mods[(size_t) selectedModule];
             g.setFont (juce::FontOptions (mono, 19.0f, juce::Font::bold));
-            const auto t = n < (int) v.size() ? juce::String (v[(size_t) n]) : juce::String ("--");
+            const auto t = mm.values.empty() ? juce::String ("--")
+                         : juce::String (s400::formatValue (s400::kindIn (mm.fx(), n, mm.values.size()), proc.getValue (selectedModule, n)));
             g.drawText (t, x, (int) r.getY() + 42, 80, 24, juce::Justification::left);
             if (lcdSlot == i + 1)
                 g.fillRect (x, (int) r.getY() + 66, 60, 2);

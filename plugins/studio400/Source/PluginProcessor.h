@@ -5,6 +5,7 @@
 #include <deque>
 #include "S400Sysex.h"
 #include "S400FxTable.h"
+#include "S400Values.h"
 
 // Hardware editor for the DigiTech Studio 400, built like the other editors of the repo: an instrument
 // with a silent output that opens the MIDI ports itself (here the USB Uno).
@@ -77,6 +78,7 @@ public:
     bool isLayoutConfirmed() const { return layoutConfirmed; }   // the last 24h matched the documented layout
 
     void setValue (int module, int parameter, int value);   // the copy here and, with a port open, the unit
+    int getValue (int module, int parameter) const;         // by parameter number (Delay Time = two bytes)
     void requestGet();
     void selectProgram (int bank, int number);              // 1Fh, then the program's name (01h) and GET
     void requestUndo();                                     // 20h: the unit reloads the stored program

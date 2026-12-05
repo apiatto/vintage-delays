@@ -245,18 +245,50 @@ void Studio400Processor::setValue (int module, int parameter, int value)
     if (module < 0 || module >= (int) modules.size())
         return;
     auto& m = modules[(size_t) module];
-    if (parameter >= (int) m.values.size())
-        m.values.resize ((size_t) parameter + 1, 0);
-    value = juce::jlimit (0, 255, value);
-    if (m.values[(size_t) parameter] == value)
-        return;
-    m.values[(size_t) parameter] = value;
+    const auto* fx = m.fx();
+    const auto kind = s400::kindIn (fx, parameter, m.values.size());
+    const auto range = s400::rangeOf (kind);
+    value = juce::jlimit (range.lo, range.hi, value);
+    const auto slots = s400::layoutOf (fx, m.values.size());
+    const bool mapped = fx != nullptr && parameter < (int) slots.size() && slots[(size_t) parameter].offset >= 0
+                        && slots[(size_t) parameter].offset + slots[(size_t) parameter].width <= (int) m.values.size();
+    if (mapped)
+    {
+        if (getValue (module, parameter) == value)
+            return;
+        s400::writeParam (fx, m.values, parameter, value);
+    }
+    else
+    {
+        // No known layout: the parameter number is the byte position.
+        if (parameter >= (int) m.values.size())
+            m.values.resize ((size_t) parameter + 1, 0);
+        if (m.values[(size_t) parameter] == value)
+            return;
+        m.values[(size_t) parameter] = value;
+    }
     if (! isOutputOpen())
         return;
+    if (kind == s400::ValueKind::ms16)
+    {
+        // How 18h carries a two-byte value is not documented: not sent until it is tested on the unit.
+        status ("Delay Time changed here only: sending it to the unit is not verified yet");
+        return;
+    }
     queue (sx::setParam (sysexChannel, module, parameter, value));
     // A new effect type or default changes the module's whole parameter list: read it again.
     if (m.isEffect() && (parameter == 1 || parameter == 2))
         regetAtMs = juce::Time::getMillisecondCounterHiRes() + 400.0;
+}
+
+int Studio400Processor::getValue (int module, int parameter) const
+{
+    if (module < 0 || module >= (int) modules.size())
+        return 0;
+    const auto& m = modules[(size_t) module];
+    if (const auto* fx = m.fx())
+        return s400::readParam (fx, m.values, parameter);
+    return parameter >= 0 && parameter < (int) m.values.size() ? m.values[(size_t) parameter] : 0;
 }
 
 void Studio400Processor::selectProgram (int bank, int number)
@@ -442,10 +474,14 @@ void Studio400Processor::handle (const sx::Parsed& p, const juce::MemoryBlock& r
         case K::param:
             if (p.module < (int) modules.size())
             {
-                auto& v = modules[(size_t) p.module].values;
-                if (p.parameter >= (int) v.size())
-                    v.resize ((size_t) p.parameter + 1, 0);
-                v[(size_t) p.parameter] = p.value;
+                auto& mod = modules[(size_t) p.module];
+                auto& v = mod.values;
+                if (! s400::writeParam (mod.fx(), v, p.parameter, p.value))
+                {
+                    if (p.parameter >= (int) v.size())
+                        v.resize ((size_t) p.parameter + 1, 0);
+                    v[(size_t) p.parameter] = p.value;
+                }
                 sendChangeMessage();
             }
             break;

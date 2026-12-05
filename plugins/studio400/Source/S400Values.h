@@ -1,0 +1,135 @@
+#pragma once
+// How the Studio 400 stores effect parameter values, as verified on Ale's unit on 5/12/2026
+// (24h replies compared with the front-panel display, see studio400/captures/2026-12-05):
+//   percentages          raw 0-100
+//   signed values        raw - 99 (Balance, Pan, Feedback: -99..+99)
+//   numbered scales      raw + 1 (Dispersion 7 = 06h)
+//   On/Off               00 / 01
+//   Delay Time           16 bit big endian, two bytes in the 24h block (02 BC = 700 ms)
+// Anything else (lists such as X-Over Type or Frequency) is shown as its raw index.
+
+#include "S400FxTable.h"
+#include <string>
+#include <vector>
+
+namespace s400
+{
+enum class ValueKind { raw, percent, signed99, plusOne, onOff, ms16 };
+
+inline bool nameHas (const char* name, const char* part) { return std::string (name).find (part) != std::string::npos; }
+
+inline ValueKind kindOf (const char* name)
+{
+    const std::string n (name);
+    if (n == "On/Off" || (nameHas (name, "X-Over") && ! nameHas (name, "Type"))) return ValueKind::onOff;
+    if (n == "Delay Time") return ValueKind::ms16;
+    if (nameHas (name, "Pan") || n == "Balance" || nameHas (name, "FeedBack") || nameHas (name, "Feedback"))
+        return ValueKind::signed99;
+    if (nameHas (name, "Level") || nameHas (name, "Lvl") || n == "Density" || n == "Diffusion"
+        || (n.rfind ("Out", 0) == 0 && n != "Output") || nameHas (name, " Out") || (n.rfind ("Dly", 0) == 0 && n.size() == 4))
+        return ValueKind::percent;
+    if (n == "Dispersion") return ValueKind::plusOne;
+    return ValueKind::raw;
+}
+
+struct ValueRange { int lo, hi; };
+inline ValueRange rangeOf (ValueKind k)
+{
+    switch (k)
+    {
+        case ValueKind::percent:  return { 0, 100 };
+        case ValueKind::signed99: return { 0, 198 };
+        case ValueKind::onOff:    return { 0, 1 };
+        case ValueKind::ms16:     return { 0, 2000 };
+        case ValueKind::plusOne:
+        case ValueKind::raw:      break;
+    }
+    return { 0, 255 };
+}
+
+inline std::string formatValue (ValueKind k, int raw)
+{
+    switch (k)
+    {
+        case ValueKind::percent:  return std::to_string (raw) + "%";
+        case ValueKind::signed99: { const int v = raw - 99; return v > 0 ? "+" + std::to_string (v) : std::to_string (v); }
+        case ValueKind::plusOne:  return std::to_string (raw + 1);
+        case ValueKind::onOff:    return raw ? "On" : "Off";
+        case ValueKind::ms16:     return std::to_string (raw) + " ms";
+        case ValueKind::raw:      break;
+    }
+    return std::to_string (raw);
+}
+
+// Where each parameter sits in a module's 24h value block. When the block is longer than the
+// parameter list, the Delay Time parameters take two bytes each; otherwise every parameter is one byte.
+struct Slot { int offset = -1, width = 1; };
+inline std::vector<Slot> layoutOf (const FxType* fx, size_t blockSize)
+{
+    std::vector<Slot> slots;
+    if (fx == nullptr)
+    {
+        for (size_t i = 0; i < blockSize; ++i) slots.push_back ({ (int) i, 1 });
+        return slots;
+    }
+    int wide = 0;
+    for (int i = 0; i < fx->numParams; ++i)
+        if (kindOf (fx->params[i].name) == ValueKind::ms16) ++wide;
+    const bool useWide = wide > 0 && blockSize == (size_t) (fx->numParams + wide);
+    int at = 0;
+    for (int i = 0; i < fx->numParams; ++i)
+    {
+        const int number = fx->params[i].number;
+        if ((int) slots.size() <= number) slots.resize ((size_t) number + 1);
+        const int w = useWide && kindOf (fx->params[i].name) == ValueKind::ms16 ? 2 : 1;
+        slots[(size_t) number] = { at, w };
+        at += w;
+    }
+    return slots;
+}
+
+inline ValueKind kindIn (const FxType* fx, int number, size_t blockSize)
+{
+    if (fx == nullptr) return ValueKind::raw;
+    for (int i = 0; i < fx->numParams; ++i)
+        if (fx->params[i].number == number)
+        {
+            const auto k = kindOf (fx->params[i].name);
+            // A Delay Time that is not two bytes wide in this block is shown raw.
+            if (k == ValueKind::ms16 && layoutOf (fx, blockSize)[(size_t) number].width != 2) return ValueKind::raw;
+            return k;
+        }
+    return ValueKind::raw;
+}
+
+// Bytes of the block the parameter table accounts for; anything past it is addressed by byte position.
+inline int bytesUsed (const FxType* fx, size_t blockSize)
+{
+    int used = 0;
+    for (const auto& s : layoutOf (fx, blockSize)) if (s.offset >= 0) used = s.offset + s.width > used ? s.offset + s.width : used;
+    return used;
+}
+
+inline int readParam (const FxType* fx, const std::vector<int>& block, int number)
+{
+    const auto slots = layoutOf (fx, block.size());
+    if (number >= (int) slots.size()) return number < (int) block.size() ? block[(size_t) number] : 0;
+    if (number < 0 || slots[(size_t) number].offset < 0) return 0;
+    const auto s = slots[(size_t) number];
+    if (s.offset + s.width > (int) block.size()) return 0;
+    return s.width == 2 ? (block[(size_t) s.offset] << 8) | block[(size_t) s.offset + 1] : block[(size_t) s.offset];
+}
+
+// Returns false when the parameter has no place in the block.
+inline bool writeParam (const FxType* fx, std::vector<int>& block, int number, int value)
+{
+    const auto slots = layoutOf (fx, block.size());
+    if (number >= (int) slots.size() && number < (int) block.size()) { block[(size_t) number] = value & 0xff; return true; }
+    if (number < 0 || number >= (int) slots.size() || slots[(size_t) number].offset < 0) return false;
+    const auto s = slots[(size_t) number];
+    if (s.offset + s.width > (int) block.size()) return false;
+    if (s.width == 2) { block[(size_t) s.offset] = (value >> 8) & 0xff; block[(size_t) s.offset + 1] = value & 0xff; }
+    else block[(size_t) s.offset] = value & 0xff;
+    return true;
+}
+} // namespace s400

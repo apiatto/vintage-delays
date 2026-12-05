@@ -86,6 +86,19 @@ int main()
         CHECK (a.modules[0].values.size() == 25 && a.modules[0].values[3] == 25 && a.modules[0].values[5] == 99);
         CHECK (a.modules[2].values.size() == 16 && a.modules[2].values[6] == 0x02 && a.modules[2].values[7] == 0xbc);
         CHECK (a.modules[2].values[8] == 119);   // feedback +20 shown as raw - 99
+        // Values by parameter number, as the display shows them.
+        proc.receiveForTest (juce::MidiMessage (r26, (int) sizeof (r26)));
+        proc.applyIncomingForTest();
+        proc.receiveForTest (juce::MidiMessage (r24, (int) sizeof (r24)));
+        proc.applyIncomingForTest();
+        const auto* dly = proc.getModules()[2].fx();
+        CHECK (proc.getValue (2, 6) == 700 && proc.getValue (2, 7) == 119);
+        CHECK (s400::formatValue (s400::kindIn (dly, 7, 16), 119) == "+20");
+        CHECK (s400::formatValue (s400::kindIn (dly, 6, 16), 700) == "700 ms");
+        CHECK (s400::formatValue (s400::kindIn (dly, 12, 16), proc.getValue (2, 12)) == "-94");
+        CHECK (s400::formatValue (s400::kindIn (dly, 11, 16), proc.getValue (2, 11)) == "75%");
+        CHECK (s400::formatValue (s400::kindIn (proc.getModules()[0].fx(), 8, 25), proc.getValue (0, 8)) == "7");
+        CHECK (s400::formatValue (s400::kindIn (proc.getModules()[0].fx(), 0, 25), proc.getValue (0, 0)) == "On");
     }
 
     std::printf ("%d checks, %d failures\n", checks, failures);

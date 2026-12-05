@@ -28,7 +28,7 @@ class ParamKnob : public juce::Component
 {
 public:
     ParamKnob();
-    void set (const juce::String& name, int value, bool selected);
+    void set (const juce::String& name, int value, bool selected, s400::ValueKind kind = s400::ValueKind::raw);
     void resized() override;
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
@@ -38,6 +38,7 @@ public:
 private:
     juce::String name;
     bool selected = false;
+    s400::ValueKind kind = s400::ValueKind::raw;
 };
 
 class Studio400Editor : public juce::AudioProcessorEditor,
