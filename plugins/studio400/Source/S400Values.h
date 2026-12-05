@@ -15,7 +15,7 @@
 
 namespace s400
 {
-enum class ValueKind { raw, percent, signed99, plusOne, onOff, ms16, defaultType, modifier, inMode, outMode, wave, lfoSelect, xoverType, freq, lpfType };
+enum class ValueKind { raw, percent, signed99, plusOne, onOff, ms16, defaultType, modifier, inMode, outMode, wave, lfoSelect, xoverType, freq, lpfType, gateType, reverbType, lowPass, gateTime };
 
 // Crossover / filter frequencies, 25 Hz to 20 kHz in third octaves (manual pg. 17, 28): index 1Dh = 20 kHz (seen 5/12).
 inline const char* const freqNames[] = { "25Hz", "31.5Hz", "40Hz", "50Hz", "63Hz", "80Hz", "100Hz", "125Hz", "160Hz", "200Hz", "250Hz", "315Hz",
@@ -30,7 +30,13 @@ inline ValueKind kindOf (const char* name)
     const std::string n (name);
     if (n == "X-Over Type") return ValueKind::xoverType;                  // 00 = LP (seen 5/12), 01 = HP
     if (n == "X-Over" || n == "Frequency" || n == "Freq") return ValueKind::freq;   // "X-Over" alone: Rotary Speaker split
-    if (n == "LPF Type") return ValueKind::lpfType;                       // Pre / Post delay
+    if (n == "LPF Type") return ValueKind::lpfType;
+    // Gated reverbs (manual pg. 17): Type = one of 12 gate shapes, Time 25-300/500 ms, LowPass from 100 Hz.
+    // Time 11 = 300 ms and Default "300msDecay" agree (seen 5/12); the shape order follows the manual's list.
+    if (n == "Type") return ValueKind::gateType;
+    if (n == "Time") return ValueKind::gateTime;
+    if (n == "LowPass" || n == "Low Pass") return ValueKind::lowPass;
+    if (n == "Reverb Type") return ValueKind::reverbType;                       // Pre / Post delay
     if (n == "On/Off" || nameHas (name, "X-Over")) return ValueKind::onOff; // Primary / Secondary X-Over
     if (n == "Delay Time") return ValueKind::ms16;
     if (nameHas (name, "Pan") || n == "Balance" || nameHas (name, "FeedBack") || nameHas (name, "Feedback"))
@@ -67,6 +73,10 @@ inline ValueRange rangeOf (ValueKind k)
         case ValueKind::xoverType:
         case ValueKind::lpfType:  return { 0, 1 };
         case ValueKind::freq:     return { 0, numFreqs - 1 };
+        case ValueKind::gateType:   return { 0, 11 };
+        case ValueKind::reverbType: return { 0, 9 };
+        case ValueKind::lowPass:    return { 0, numFreqs - 7 };
+        case ValueKind::gateTime:   return { 0, 19 };
         case ValueKind::plusOne:
         case ValueKind::defaultType:
         case ValueKind::modifier:
@@ -93,6 +103,20 @@ inline std::string formatValue (ValueKind k, int raw)
         case ValueKind::xoverType: return raw == 0 ? "LP" : raw == 1 ? "HP" : std::to_string (raw);
         case ValueKind::lpfType:   return raw == 0 ? "Pre" : raw == 1 ? "Post" : std::to_string (raw);   // order not verified yet
         case ValueKind::freq:      return raw >= 0 && raw < numFreqs ? freqNames[raw] : std::to_string (raw);
+        case ValueKind::gateType:
+        {
+            static const char* t[] = { "Flat", "Shelf", "Decay Lin", "Decay Log", "Decay Exp", "Decay Sine", "Reverse Lin",
+                                       "Reverse Log", "Reverse Exp", "Reverse Sine", "Peak Lin", "Peak Exp" };
+            return raw >= 0 && raw < 12 ? t[raw] : std::to_string (raw);
+        }
+        case ValueKind::reverbType:
+        {
+            static const char* t[] = { "Studio Room", "Wood Room", "Vocal Plate", "Concert Hall", "Plate", "Chamber", "Cathedral",
+                                       "Arena", "Cement Shelter", "Inf. Spring" };
+            return raw >= 0 && raw < 10 ? t[raw] : std::to_string (raw);
+        }
+        case ValueKind::lowPass:   return raw >= 0 && raw + 6 < numFreqs ? freqNames[raw + 6] : std::to_string (raw);   // 0 = 100 Hz
+        case ValueKind::gateTime:  return std::to_string ((raw + 1) * 25) + " ms";
         case ValueKind::wave:      { static const char* w[] = { "Sin", "Tri", "SP1", "SP2", "SP3" }; return raw < 5 ? w[raw] : std::to_string (raw); }
         case ValueKind::lfoSelect: return raw == 0 ? "L-1" : raw == 1 ? "L-2" : std::to_string (raw);
         case ValueKind::modifier: return raw == 0xff ? "--" : std::to_string (raw);   // FF = not assigned
@@ -167,7 +191,8 @@ inline ValueKind kindIn (const FxType* fx, int number, size_t blockSize)
     for (int i = 0; i < fx->numParams; ++i)
         if (fx->params[i].number == number)
         {
-            const auto k = kindOf (fx->params[i].name);
+            auto k = kindOf (fx->params[i].name);
+            if (k == ValueKind::gateType && fx->id == 0x0a) k = ValueKind::reverbType;   // "Type" of the plain Reverb
             // A Delay Time that is not two bytes wide in this block is shown raw.
             if (k == ValueKind::ms16 && layoutOf (fx, blockSize)[(size_t) number].width != 2) return ValueKind::raw;
             return k;

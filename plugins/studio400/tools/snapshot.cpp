@@ -42,8 +42,29 @@ int main (int argc, char** argv)
             proc.receiveForTest (m);
         proc.applyIncomingForTest();
     }
+    int sent = 0;
+    proc.setMidiOutputForTest ([&sent] (const juce::MidiMessage& m) { ++sent; std::printf ("SENT %s\n", juce::String::toHexString (m.getRawData(), m.getRawDataSize()).toRawUTF8()); });
     std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());
     juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+    if (argc > 3)
+    {
+        // Click the tab whose text starts with argv[3] (debug: does switching tabs change anything?)
+        std::function<void (juce::Component*)> find = [&] (juce::Component* c)
+        {
+            for (auto* ch : c->getChildren())
+            {
+                if (auto* b = dynamic_cast<juce::TextButton*> (ch))
+                    if (b->getButtonText().startsWith (argv[3])) { b->triggerClick(); return; }
+                find (ch);
+            }
+        };
+        find (editor.get());
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (500);
+        for (int i = 0; i < (int) proc.getModules().size(); ++i)
+            std::printf ("module %d on/off %d\n", i, proc.getValue (i, 0));
+        proc.runSenderTick (1.0e12);
+        std::printf ("sent %d\n", sent);
+    }
     const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);
     out.deleteFile();
     juce::FileOutputStream stream (out);
