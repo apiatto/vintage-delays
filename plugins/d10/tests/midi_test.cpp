@@ -123,6 +123,25 @@ int main()
     drain();
     CHECK (sent.size() == 1 && sent[0] == sx::dataSet (0x10, sx::toneTemp (0) + 6, { 'o' }));
 
+    // GET after the edits reads them back; UNDO still returns to the tone read before the edits.
+    {
+        const auto edited = proc.getTone();
+        CHECK (edited != unitTone);
+        for (auto& m : sx::dataSetChunks (0x10, sx::toneTemp (0), edited.data(), edited.size()))
+            feed (m);
+        sent.clear();
+        proc.undoEdits();
+        drain();
+        CHECK (proc.getTone() == unitTone && proc.getToneName() == "Fat Brass");
+        CHECK (! sent.empty() && sx::parse (sent[0]).address == sx::toneTemp (0));
+        // Back to the edited state for the checks below.
+        proc.setToneName ("Fat Bross");
+        set (D10Processor::muteId (3), 0);
+        set (D10Processor::partialId (1, cutoff), 60);
+        drain();
+        sent.clear();
+    }
+
     // Patch edit goes to the patch temporary area; a new upper tone is read back.
     sent.clear();
     proc.setPatchValue (d10::patchOff::upperNumber, 9);

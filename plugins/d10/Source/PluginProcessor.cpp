@@ -478,7 +478,7 @@ void D10Processor::undoEdits()
     applyTone (lastRead);
     if (isOutputOpen() && soundKnown.load())
         queueTone (lastRead);
-    status ("Edits undone: the tone as last read from the unit");
+    status ("Edits undone: tone \"" + juce::String (d10::toneName (lastRead)).trim() + "\" as read before the edits");
 }
 
 void D10Processor::setPatchValue (int offset, int value)
@@ -760,7 +760,11 @@ void D10Processor::handle (const sx::Parsed& p, const juce::MemoryBlock& raw)
         && std::all_of (toneHave.begin(), toneHave.end(), [] (bool b) { return b; }))
     {
         std::fill (toneHave.begin(), toneHave.end(), false);
-        lastRead = incomingTone;
+        // UNDO goes back to the tone as the unit had it before the editor changed it: a GET that only
+        // reads back the editor's own edits keeps that reference; any other tone becomes the new one.
+        const bool ownEdits = soundKnown.load() && incomingTone == toneFromParams();
+        if (! ownEdits)
+            lastRead = incomingTone;
         applyTone (incomingTone);
         soundKnown = true;
         waitingTone = false;
