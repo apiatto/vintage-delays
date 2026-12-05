@@ -70,7 +70,37 @@ int main (int argc, char** argv)
         feed (sx::dataSet (0x10, sx::patchTemp, p.data(), p.size()));
         proc.applyIncomingForTest();
     }
+    const bool systemShot = argc > 2 && juce::String (argv[2]) == "system";
+    if (systemShot)
+    {
+        uint8_t sys[D10Processor::systemBytes] {};
+        sys[0] = 63; sys[1] = 2; sys[2] = 4; sys[3] = 5;
+        const uint8_t reserve[9] = { 4, 4, 4, 4, 4, 4, 0, 0, 8 };
+        for (int i = 0; i < 9; ++i) sys[D10Processor::sysReserve + i] = reserve[i];
+        for (int i = 0; i < 9; ++i) sys[D10Processor::sysLevel + i] = 80;
+        for (int i = 0; i < 8; ++i) sys[D10Processor::sysPan + i] = (uint8_t) (i * 2);
+        const auto m = d10::sysex::dataSet (0x10, d10::sysex::systemArea, sys, sizeof (sys));
+        proc.receiveForTest (juce::MidiMessage (m.data(), (int) m.size()));
+        proc.applyIncomingForTest();
+    }
     std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());
+    if (systemShot)
+    {
+        std::function<void (juce::Component&)> show = [&show] (juce::Component& parent)
+        {
+            for (auto* c : parent.getChildren())
+            {
+                if (auto* sp = dynamic_cast<SystemPanel*> (c))
+                {
+                    sp->setVisible (true);
+                    sp->toFront (false);
+                    sp->refresh();
+                }
+                show (*c);
+            }
+        };
+        show (*editor);
+    }
     if (browserShot)
     {
         std::function<void (juce::Component&)> click = [&click] (juce::Component& parent)

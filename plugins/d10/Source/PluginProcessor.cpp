@@ -469,6 +469,51 @@ void D10Processor::requestGet()
         queue (sx::request (device(), sx::patchTemp, d10::patchBytes));
 }
 
+void D10Processor::requestSystem()
+{
+    if (! isOutputOpen())
+    {
+        status ("No MIDI output: choose the port to the D-10");
+        return;
+    }
+    std::fill (systemHave.begin(), systemHave.end(), false);
+    queue (sx::request (device(), sx::systemArea, systemBytes));
+}
+
+void D10Processor::setSystem (int offset, int value)
+{
+    if (offset < 0 || offset >= systemBytes || ! systemKnown)
+        return;
+    if (! isOutputOpen())
+    {
+        status ("No MIDI output: choose the port to the D-10");
+        return;
+    }
+    int lo = 0, hi = 127;
+    if (offset == sysReverbMode) hi = 8;
+    else if (offset == sysReverbTime || offset == sysReverbLevel) hi = 7;
+    else if (offset >= sysReserve && offset < sysReserve + 9)
+    {
+        // Partial reserve: 32 partials in all, and the D-10 wants the 9 bytes (parts 1-8, rhythm) together.
+        int others = 0;
+        for (int i = 0; i < 9; ++i)
+            if (sysReserve + i != offset)
+                others += systemData[(size_t) (sysReserve + i)];
+        hi = juce::jmax (0, 32 - others);
+    }
+    else if (offset >= sysLevel && offset < sysLevel + 9) hi = 100;
+    else if (offset >= sysPan && offset < sysPan + 8) hi = 14;
+    const auto v = (uint8_t) juce::jlimit (lo, hi, value);
+    if (systemData[(size_t) offset] == v)
+        return;
+    systemData[(size_t) offset] = v;
+    if (offset >= sysReserve && offset < sysReserve + 9)
+        queue (sx::dataSet (device(), sx::systemArea + sysReserve, systemData.data() + sysReserve, 9));
+    else
+        queue (sx::dataSet (device(), sx::systemArea + offset, systemData.data() + offset, 1));
+    sendChangeMessage();
+}
+
 void D10Processor::sendToUnit()
 {
     if (! isOutputOpen())
@@ -932,6 +977,15 @@ void D10Processor::handle (const sx::Parsed& p, const juce::MemoryBlock& raw)
         waitingTone = false;
         storeImages();
         status ("Tone \"" + juce::String (d10::toneName (incomingTone)).trim() + "\" read");
+    }
+    if (overlap (p, sx::systemArea, systemBytes, systemData.data(), &systemHave) > 0
+        && std::all_of (systemHave.begin(), systemHave.end(), [] (bool b) { return b; }))
+    {
+        std::fill (systemHave.begin(), systemHave.end(), false);
+        systemKnown = true;
+        if (! backup.active)
+            status ("System settings read (TUNE/FUNC)");
+        sendChangeMessage();
     }
     if (overlap (p, sx::patchTemp, d10::patchBytes, patch.data(), nullptr) > 0)
     {

@@ -57,6 +57,28 @@ private:
     static juce::Rectangle<int> cell (juce::Rectangle<int> area, int n);
 };
 
+// TUNE/FUNC: the system area of the D-10 (master tune; in Multi Timbral reverb, partial reserve, level, pan).
+// Every change goes to the unit at once: these are the unit's own settings, not a temporary area.
+class SystemPanel : public juce::Component
+{
+public:
+    explicit SystemPanel (D10Processor&);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void refresh();
+    std::function<void()> onClose;
+private:
+    D10Processor& proc;
+    bool updating = false;
+    juce::TextButton readButton { "READ FROM UNIT" }, closeButton { "X" };
+    juce::Slider masterTune, reverbTime, reverbLevel;
+    juce::ComboBox reverbMode;
+    std::array<juce::Slider, 9> reserve, level;
+    std::array<juce::Slider, 8> pan;
+    std::vector<std::pair<juce::Slider*, int>> sliders;
+    void setUp (juce::Slider&, int offset, int lo, int hi, std::function<juce::String (double)> text);
+};
+
 class D10Panel : public juce::Component,
                   private juce::ChangeListener,
                   private juce::Timer
@@ -94,6 +116,7 @@ private:
     // toolbar
     juce::TextButton browserButton { "BROWSER" };
     BrowserPanel browser { proc };
+    SystemPanel systemPanel { proc };
     juce::TextButton getButton { "GET FROM UNIT" }, sendButton { "SEND TO UNIT" }, undoButton { "UNDO" },
                      loadButton { "LOAD .SYX" }, saveButton { "SAVE .SYX" }, backupButton { "BACKUP" }, writeButton { "WRITE..." };
     juce::ComboBox modeBox, partBox, outPort, inPort, unitBox;

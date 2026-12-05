@@ -93,6 +93,14 @@ public:
     // Last width of the editor window, kept between sessions.
     int getEditorWidth() { return appProperties.getUserSettings()->getIntValue ("editorWidth", 1480); }
     void setEditorWidth (int w) { appProperties.getUserSettings()->setValue ("editorWidth", w); }
+    // System area (TUNE/FUNC): master tune, and in Multi Timbral reverb, partial reserve, level and pan of the parts.
+    static constexpr int systemBytes = 0x32;
+    enum SystemOffset { sysMasterTune = 0x00, sysReverbMode = 0x01, sysReverbTime = 0x02, sysReverbLevel = 0x03,
+                        sysReserve = 0x04, sysLevel = 0x21, sysPan = 0x2A };
+    void requestSystem();
+    void setSystem (int offset, int value);   // sends it to the unit at once (DT1 to 10 00 xx)
+    bool isSystemKnown() const { return systemKnown; }
+    int getSystem (int offset) const { return offset >= 0 && offset < systemBytes ? systemData[(size_t) offset] : 0; }
     bool loadSyx (const juce::File&);
     bool saveSyx (const juce::File&) const;
     juce::File getDataFolder() const;
@@ -174,6 +182,9 @@ private:
     double getStartedMs = 0.0, regetAtMs = 0.0;
     d10::Tone incomingTone {};
     std::vector<bool> toneHave;
+    std::array<uint8_t, systemBytes> systemData {};
+    std::vector<bool> systemHave = std::vector<bool> ((size_t) systemBytes, false);
+    bool systemKnown = false;
 
     // Write
     struct Write

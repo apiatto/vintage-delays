@@ -303,6 +303,34 @@ int main()
         CHECK (D10Processor::readBank (mid).size() == 3);
     }
 
+    // TUNE/FUNC: the system area is read with one RQ1; changes go out at once, reserve as the 9-byte block.
+    {
+        sent.clear();
+        proc.requestSystem();
+        drain();
+        CHECK (! sent.empty() && sent[0] == sx::request (0x10, sx::systemArea, D10Processor::systemBytes));
+        uint8_t sys[D10Processor::systemBytes] {};
+        sys[0] = 74; sys[1] = 2; sys[2] = 4; sys[3] = 5;
+        const uint8_t reserveInit[9] = { 4, 4, 4, 4, 4, 4, 0, 0, 8 };   // 32 in all
+        std::copy (std::begin (reserveInit), std::end (reserveInit), sys + D10Processor::sysReserve);
+        feed (sx::dataSet (0x10, sx::systemArea, sys, sizeof (sys)));
+        CHECK (proc.isSystemKnown() && proc.getSystem (D10Processor::sysMasterTune) == 74);
+        sent.clear();
+        proc.setSystem (D10Processor::sysMasterTune, 70);
+        drain();
+        CHECK (sent.size() == 1 && sx::parse (sent[0]).address == sx::systemArea && sx::parse (sent[0]).data == sx::Bytes { 70 });
+        sent.clear();
+        proc.setSystem (D10Processor::sysReserve + 6, 10);   // only 0 left: clamped, nothing changes
+        drain();
+        CHECK (sent.empty() && proc.getSystem (D10Processor::sysReserve + 6) == 0);
+        proc.setSystem (D10Processor::sysReserve + 8, 2);   // rhythm 8 -> 2 frees 6
+        proc.setSystem (D10Processor::sysReserve + 6, 10);  // clamped to 6
+        drain();
+        CHECK (sent.size() == 2 && sx::parse (sent[1]).address == sx::systemArea + D10Processor::sysReserve
+               && sx::parse (sent[1]).data.size() == 9 && proc.getSystem (D10Processor::sysReserve + 6) == 6);
+        sent.clear();
+    }
+
     // Another part: nothing goes out until it is read.
     proc.setMode (D10Processor::multi);
     sent.clear();

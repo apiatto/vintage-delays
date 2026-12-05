@@ -199,6 +199,141 @@ void PgSlider::paint (juce::Graphics& g)
 //==============================================================================
 // Browser
 
+//==============================================================================
+// TUNE/FUNC (system area)
+
+SystemPanel::SystemPanel (D10Processor& p) : proc (p)
+{
+    addAndMakeVisible (readButton);
+    addAndMakeVisible (closeButton);
+    readButton.onClick = [this] { proc.requestSystem(); };
+    closeButton.onClick = [this] { if (onClose) onClose(); };
+
+    // Master tune: 0-127 over 432.1-457.6 Hz (one semitone); the Hz shown is approximate.
+    setUp (masterTune, D10Processor::sysMasterTune, 0, 127,
+           [] (double v) { return juce::String (432.1 * std::pow (457.6 / 432.1, v / 127.0), 1) + " Hz  (" + juce::String ((int) v) + ")"; });
+    reverbMode.addItemList ({ "Room 1", "Room 2", "Hall 1", "Hall 2", "Plate", "Tap Delay 1", "Tap Delay 2", "Tap Delay 3", "OFF" }, 1);
+    reverbMode.onChange = [this]
+    {
+        if (! updating)
+            proc.setSystem (D10Processor::sysReverbMode, reverbMode.getSelectedItemIndex());
+    };
+    addAndMakeVisible (reverbMode);
+    setUp (reverbTime, D10Processor::sysReverbTime, 0, 7, [] (double v) { return juce::String ((int) v + 1); });
+    setUp (reverbLevel, D10Processor::sysReverbLevel, 0, 7, [] (double v) { return juce::String ((int) v); });
+    for (int i = 0; i < 9; ++i)
+    {
+        setUp (reserve[(size_t) i], D10Processor::sysReserve + i, 0, 32, [] (double v) { return juce::String ((int) v); });
+        setUp (level[(size_t) i], D10Processor::sysLevel + i, 0, 100, [] (double v) { return juce::String ((int) v); });
+    }
+    for (int i = 0; i < 8; ++i)
+        setUp (pan[(size_t) i], D10Processor::sysPan + i, 0, 14, [] (double v)
+        {
+            const int x = (int) v - 7;
+            return x == 0 ? juce::String ("C") : (x < 0 ? "L" + juce::String (-x) : "R" + juce::String (x));
+        });
+    refresh();
+}
+
+void SystemPanel::setUp (juce::Slider& s, int offset, int lo, int hi, std::function<juce::String (double)> text)
+{
+    s.setSliderStyle (juce::Slider::LinearHorizontal);
+    s.setTextBoxStyle (juce::Slider::TextBoxRight, true, 96, 20);
+    s.setRange (lo, hi, 1);
+    s.textFromValueFunction = std::move (text);
+    s.onValueChange = [this, &s, offset]
+    {
+        if (! updating)
+            proc.setSystem (offset, (int) s.getValue());
+    };
+    addAndMakeVisible (s);
+    sliders.push_back ({ &s, offset });
+}
+
+void SystemPanel::refresh()
+{
+    const juce::ScopedValueSetter<bool> svs (updating, true);
+    const bool known = proc.isSystemKnown();
+    for (auto& [s, offset] : sliders)
+    {
+        s->setEnabled (known);
+        s->setValue (proc.getSystem (offset), juce::dontSendNotification);
+        s->updateText();
+    }
+    reverbMode.setEnabled (known);
+    reverbMode.setSelectedItemIndex (juce::jlimit (0, 8, proc.getSystem (D10Processor::sysReverbMode)), juce::dontSendNotification);
+    repaint();
+}
+
+void SystemPanel::resized()
+{
+    closeButton.setBounds (getWidth() - 40, 8, 28, 22);
+    readButton.setBounds (getWidth() - 220, 8, 170, 24);
+    const int x = 150, w = 420;
+    masterTune.setBounds (x, 84, w, 24);
+    const int y0 = 168;
+    reverbMode.setBounds (x, y0, 200, 24);
+    reverbTime.setBounds (x, y0 + 32, w, 24);
+    reverbLevel.setBounds (x, y0 + 64, w, 24);
+    const int ty = 330, rh = 34, cx = 150, cw = 300;
+    for (int i = 0; i < 9; ++i)
+    {
+        reserve[(size_t) i].setBounds (cx, ty + i * rh, cw, 24);
+        level[(size_t) i].setBounds (cx + cw + 30, ty + i * rh, cw, 24);
+        if (i < 8)
+            pan[(size_t) i].setBounds (cx + 2 * (cw + 30), ty + i * rh, cw, 24);
+    }
+}
+
+void SystemPanel::paint (juce::Graphics& g)
+{
+    g.fillAll (juce::Colour (0xff141518));
+    g.setColour (line);
+    g.drawRect (getLocalBounds(), 1);
+    g.setColour (text);
+    g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+    g.drawText ("TUNE / FUNC  -  system settings of the D-10: every change is sent at once", 16, 8, getWidth() - 260, 22,
+                juce::Justification::centredLeft, false);
+    g.setColour (dim);
+    g.setFont (juce::FontOptions (11.0f));
+    g.drawText (proc.isSystemKnown() ? "Values read from the unit. MIDI settings (channels, Unit #, program change) and Memory Protect are only on the D-10 panel."
+                                     : "Press READ FROM UNIT first (read only). MIDI settings and Memory Protect are only on the D-10 panel.",
+                16, 30, getWidth() - 40, 18, juce::Justification::centredLeft, false);
+
+    auto heading = [&g] (int y, const juce::String& t)
+    {
+        g.setColour (lcd);
+        g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+        g.drawText (t, 16, y, 900, 16, juce::Justification::centredLeft, false);
+    };
+    auto label = [&g] (int y, const juce::String& t)
+    {
+        g.setColour (text);
+        g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+        g.drawText (t, 24, y, 120, 24, juce::Justification::centredLeft, false);
+    };
+    heading (62, "TUNE");
+    label (84, "MASTER TUNE");
+    heading (146, "MULTI TIMBRAL  -  reverb");
+    label (168, "MODE");
+    label (200, "TIME");
+    label (232, "LEVEL");
+    heading (290, "MULTI TIMBRAL  -  parts");
+    g.setColour (dim);
+    g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+    g.drawText ("PARTIAL RESERVE (32 in all)", 150, 308, 300, 16, juce::Justification::centredLeft, false);
+    g.drawText ("OUTPUT LEVEL", 480, 308, 300, 16, juce::Justification::centredLeft, false);
+    g.drawText ("PAN", 810, 308, 300, 16, juce::Justification::centredLeft, false);
+    int total = 0;
+    for (int i = 0; i < 9; ++i)
+    {
+        label (330 + i * 34, i < 8 ? "PART " + juce::String (i + 1) : juce::String ("RHYTHM"));
+        total += proc.getSystem (D10Processor::sysReserve + i);
+    }
+    g.setColour (total > 32 ? red : dim);
+    g.drawText ("total " + juce::String (total) + " / 32", 150, 330 + 9 * 34, 300, 18, juce::Justification::centredLeft, false);
+}
+
 BrowserPanel::BrowserPanel (D10Processor& p) : proc (p) {}
 
 juce::Rectangle<int> BrowserPanel::closeArea() const { return { getWidth() - 40, 8, 28, 22 }; }
@@ -404,6 +539,7 @@ D10Panel::D10Panel (D10Processor& p) : proc (p)
     browserButton.setColour (juce::TextButton::textColourOnId, juce::Colour (0xff1a1a1c));
     browserButton.onClick = [this]
     {
+        systemPanel.setVisible (false);
         browser.setVisible (! browser.isVisible());
         browserButton.setToggleState (browser.isVisible(), juce::dontSendNotification);
         if (browser.isVisible())
@@ -417,6 +553,8 @@ D10Panel::D10Panel (D10Processor& p) : proc (p)
         repaint();
     };
     addChildComponent (browser);
+    systemPanel.onClose = [this] { systemPanel.setVisible (false); repaint(); };
+    addChildComponent (systemPanel);
     writeButton.getProperties().set ("kind", "hot");
     getButton.onClick = [this] { proc.requestGet(); };
     sendButton.onClick = [this] { proc.sendToUnit(); };
@@ -839,6 +977,8 @@ void D10Panel::changeListenerCallback (juce::ChangeBroadcaster*)
         statusLabel.setText (s, juce::dontSendNotification);
     if (browser.isVisible())
         browser.repaint();
+    if (systemPanel.isVisible())
+        systemPanel.refresh();
     if (! nameEditor.hasKeyboardFocus (true))
         nameEditor.setText (proc.getToneName(), juce::dontSendNotification);
     modeBox.setSelectedItemIndex (proc.getMode(), juce::dontSendNotification);
@@ -954,6 +1094,7 @@ void D10Panel::resized()
     main.removeFromTop (6);
     pgArea = main;
     browser.setBounds (pgBand.getUnion (pgArea));
+    systemPanel.setBounds (pgBand.getUnion (pgArea));
     pgColW = main.getWidth() / 23;
     pgRowH = main.getHeight() / 3;
     const int gridX = main.getRight() - pgColW * 23;
@@ -1213,6 +1354,8 @@ void D10Panel::paintFront (juce::Graphics& g, juce::Rectangle<int> area)
         g.drawText (names[i], k, juce::Justification::centred, false);
         if (i < 2)
             frontKeys.push_back ({ k, i == 0 ? "perform" : "multi" });
+        if (i == 3 || i == 4)
+            frontKeys.push_back ({ k, i == 3 ? "tune" : "midi" });
         if (light)
         {
             const bool on = (i == 0) == perf;
@@ -1320,6 +1463,23 @@ void D10Panel::mouseDown (const juce::MouseEvent& e)
         else if (id == "upper") proc.setPart (0);
         else if (id == "lower") proc.setPart (1);
         else if (id == "ab") patchGroup = 1 - patchGroup;
+        else if (id == "tune")
+        {
+            browser.setVisible (false);
+            browserButton.setToggleState (false, juce::dontSendNotification);
+            systemPanel.setVisible (! systemPanel.isVisible());
+            if (systemPanel.isVisible())
+            {
+                systemPanel.toFront (false);
+                systemPanel.refresh();
+                if (! proc.isSystemKnown())
+                    proc.requestSystem();
+            }
+            repaint();
+        }
+        else if (id == "midi")
+            statusLabel.setText ("MIDI settings (channels, Unit #, program change) are not reachable by SysEx on the D-10: set them on its panel",
+                                 juce::dontSendNotification);
         else if (id.startsWith ("bank")) { patchBank = id.getTrailingIntValue(); patchNumber = 0; }
         else if (id.startsWith ("number"))
         {
@@ -1419,7 +1579,7 @@ void D10Panel::paintOverChildren (juce::Graphics& g)
         g.setColour (on ? red : juce::Colour (0xff3a1210));
         g.fillEllipse ((float) b.getRight() - 12.0f, (float) b.getCentreY() - 3.0f, 6.0f, 6.0f);
     };
-    if (! browser.isVisible())   // the programmer is under the browser window
+    if (! browser.isVisible() && ! systemPanel.isVisible())   // the programmer is under these windows
     {
         for (int i = 0; i < 4; ++i)
             led (partialSelect[(size_t) i].getBounds(), i == partial);
