@@ -142,6 +142,26 @@ int main()
             CHECK (out.size() == total && proc.getValue (2, 6) == 700);
             f.deleteFile();
         }
+        // Presets: the name carries the unit program it came from; recall with the same effects sends the values.
+        {
+            int b = 0, n = 0; juce::String name;
+            Studio400Processor::parseOrigin ("U041 Mono Delay Triplet", b, n, name);
+            CHECK (b == 0 && n == 40 && name == "Mono Delay Triplet");
+            Studio400Processor::parseOrigin ("My reverb", b, n, name);
+            CHECK (b == -1 && n == -1 && name == "My reverb");
+            const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("s400presets");
+            dir.createDirectory();
+            const auto f = dir.getChildFile ("U001 Test.syx");
+            CHECK (proc.saveProgramFile (f));
+            std::vector<sx::Bytes> out;
+            proc.setMidiOutputForTest ([&out] (const juce::MidiMessage& mm) { out.emplace_back (mm.getRawData(), mm.getRawData() + mm.getRawDataSize()); });
+            CHECK (proc.recallPreset (f));
+            for (int t = 0; t < 400; ++t) proc.runSenderTick (2.5e9 + t * 1000.0);
+            size_t total = 0;
+            for (const auto& m : proc.getModules()) total += m.values.size();
+            CHECK (out.size() == total && proc.getProgramName() == "Test");
+            dir.deleteRecursively();
+        }
         // Automation slots: Auto 1 on Delay Time (two bytes), set by the host, sent to the unit.
         {
             std::vector<sx::Bytes> out;

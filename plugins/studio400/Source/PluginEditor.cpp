@@ -202,6 +202,139 @@ juce::String shortTitle (const Studio400Processor::ModuleState& m)
 }
 } // namespace
 
+//==============================================================================
+PresetsPanel::PresetsPanel (Studio400Processor& p) : proc (p)
+{
+    list.setModel (this);
+    list.setRowHeight (26);
+    list.setColour (juce::ListBox::backgroundColourId, juce::Colour (0xff111113));
+    addAndMakeVisible (list);
+    search.setTextToShowWhenEmpty ("Search by name or effect", dim);
+    search.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff111113));
+    search.onTextChange = [this] { applyFilter(); };
+    addAndMakeVisible (search);
+    recallButton.onClick = [this] { recallSelected(); };
+    recallButton.setTooltip ("Sends the preset to the unit's edit buffer. If it has other effects, its User program is loaded first. Nothing is stored on the unit.");
+    finderButton.onClick = [this] { proc.getProgramsFolder().createDirectory(); proc.getProgramsFolder().startAsProcess(); };
+    closeButton.onClick = [this] { if (onClose) onClose(); };
+    for (auto* sl : { &fromBox, &toBox })
+    {
+        sl->setSliderStyle (juce::Slider::IncDecButtons);
+        sl->setTextBoxStyle (juce::Slider::TextBoxLeft, false, 44, 26);
+        sl->setRange (1.0, 100.0, 1.0);
+        addAndMakeVisible (sl);
+    }
+    fromBox.setValue (1.0, juce::dontSendNotification);
+    toBox.setValue (100.0, juce::dontSendNotification);
+    importButton.onClick = [this]
+    {
+        if (proc.isImporting()) proc.cancelImport();
+        else proc.startImport ((int) fromBox.getValue() - 1, (int) toBox.getValue() - 1);
+        updateImportState();
+    };
+    importButton.setTooltip ("Loads each User program on the unit (LOAD + GET) and saves it here. It changes the program in use, never the unit's memory.");
+    importLabel.setColour (juce::Label::textColourId, dim);
+    importLabel.setFont (juce::FontOptions (12.5f));
+    for (auto* c : std::initializer_list<juce::Component*> { &recallButton, &finderButton, &closeButton, &importButton, &importLabel })
+        addAndMakeVisible (c);
+    updateImportState();
+}
+
+void PresetsPanel::refresh()
+{
+    all = proc.listPresets();
+    applyFilter();
+}
+
+void PresetsPanel::applyFilter()
+{
+    const auto q = search.getText().trim();
+    shown.clear();
+    for (const auto& p : all)
+        if (q.isEmpty() || p.name.containsIgnoreCase (q) || p.effects.containsIgnoreCase (q) || p.file.getParentDirectory().getFileName().containsIgnoreCase (q))
+            shown.push_back (p);
+    list.updateContent();
+    list.repaint();
+}
+
+void PresetsPanel::updateImportState()
+{
+    const bool on = proc.isImporting();
+    importButton.setButtonText (on ? "STOP" : "IMPORT");
+    importLabel.setText (on ? "Reading " + juce::String (juce::jmin (proc.getImportDone() + 1, proc.getImportTotal())) + " of " + juce::String (proc.getImportTotal())
+                                  + " from the unit. Do not touch its panel."
+                            : "Import User programs from the unit, from / to:",
+                         juce::dontSendNotification);
+    if (! on) refresh();
+}
+
+void PresetsPanel::paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected)
+{
+    if (row < 0 || row >= (int) shown.size()) return;
+    const auto& p = shown[(size_t) row];
+    if (selected) { g.setColour (juce::Colour (0xff2c4a33)); g.fillRect (0, 0, w, h); }
+    const auto mono = juce::Font::getDefaultMonospacedFontName();
+    g.setFont (juce::FontOptions (mono, 13.0f, juce::Font::bold));
+    g.setColour (green);
+    g.drawText (p.bank < 0 ? juce::String ("  -") : (p.bank == 0 ? "U" : "F") + juce::String (p.number + 1).paddedLeft ('0', 3), 8, 0, 50, h, juce::Justification::left);
+    g.setColour (text);
+    g.setFont (juce::FontOptions (14.0f));
+    g.drawText (p.name, 64, 0, w / 2 - 64, h, juce::Justification::left);
+    g.setColour (dim);
+    g.setFont (juce::FontOptions (12.5f));
+    g.drawText (p.effects, w / 2, 0, w / 3, h, juce::Justification::left);
+    g.drawText (p.file.getParentDirectory().getFileName(), w / 2 + w / 3, 0, w / 6 - 8, h, juce::Justification::right);
+}
+
+void PresetsPanel::listBoxItemDoubleClicked (int row, const juce::MouseEvent&)
+{
+    list.selectRow (row);
+    recallSelected();
+}
+
+void PresetsPanel::recallSelected()
+{
+    const int row = list.getSelectedRow();
+    if (row >= 0 && row < (int) shown.size())
+        proc.recallPreset (shown[(size_t) row].file);
+}
+
+void PresetsPanel::paint (juce::Graphics& g)
+{
+    g.fillAll (panel);
+    g.setColour (text);
+    g.setFont (juce::FontOptions (21.0f, juce::Font::bold));
+    g.drawText ("PRESETS", 12, 8, 200, 30, juce::Justification::left);
+    g.setColour (dim);
+    g.setFont (juce::FontOptions (12.5f));
+    g.drawText ("Double-click a preset to send it to the unit (edit buffer, nothing stored). SAVE on the left adds the current program.",
+                12, 44, getWidth() - 24, 16, juce::Justification::left);
+}
+
+void PresetsPanel::resized()
+{
+    auto r = getLocalBounds().reduced (12);
+    auto top = r.removeFromTop (30);
+    closeButton.setBounds (top.removeFromRight (90));
+    top.removeFromRight (8);
+    finderButton.setBounds (top.removeFromRight (140));
+    top.removeFromRight (8);
+    recallButton.setBounds (top.removeFromRight (100));
+    top.removeFromRight (8);
+    search.setBounds (top.removeFromRight (240));
+    r.removeFromTop (28);
+    auto bottom = r.removeFromBottom (30);
+    importButton.setBounds (bottom.removeFromRight (90));
+    bottom.removeFromRight (8);
+    toBox.setBounds (bottom.removeFromRight (110));
+    bottom.removeFromRight (6);
+    fromBox.setBounds (bottom.removeFromRight (110));
+    bottom.removeFromRight (8);
+    importLabel.setBounds (bottom);
+    r.removeFromBottom (8);
+    list.setBounds (r);
+}
+
 Studio400Editor::Studio400Editor (Studio400Processor& p) : AudioProcessorEditor (p), proc (p)
 {
     setLookAndFeel (&lnf);
@@ -261,7 +394,7 @@ Studio400Editor::Studio400Editor (Studio400Processor& p) : AudioProcessorEditor 
     {
         auto folder = proc.getProgramsFolder();
         folder.createDirectory();
-        const auto name = proc.getProgramName().isNotEmpty() ? proc.getProgramName() : juce::String ("Program");
+        const auto name = juce::File::createLegalFileName (proc.suggestedPresetName());
         chooser = std::make_unique<juce::FileChooser> ("Save the program on the Mac", folder.getChildFile (name + ".syx"), "*.syx");
         chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
                                   | juce::FileBrowserComponent::warnAboutOverwriting,
@@ -272,6 +405,7 @@ Studio400Editor::Studio400Editor (Studio400Processor& p) : AudioProcessorEditor 
                                   statusLabel.setText (proc.saveProgramFile (f.withFileExtension ("syx")) ? "Saved on the Mac: " + f.getFileName()
                                                                                                           : "Nothing to save: press GET first",
                                                        juce::dontSendNotification);
+                                  if (presets.isVisible()) presets.refresh();
                               });
     };
     saveButton.setTooltip ("Saves the current program (effects and values) in Documents/Studio 400 Editor/Programs");
@@ -290,7 +424,17 @@ Studio400Editor::Studio400Editor (Studio400Processor& p) : AudioProcessorEditor 
                               });
     };
     openButton.setTooltip ("Opens a program saved on the Mac and sends its values to the unit (not stored on the unit)");
-    for (auto* b : { &getButton, &sendButton, &undoButton, &backupButton, &saveButton, &openButton, &logButton })
+    presetsButton.onClick = [this]
+    {
+        const bool show = ! presets.isVisible();
+        presets.setVisible (show);
+        presetsButton.setToggleState (show, juce::dontSendNotification);
+        if (show) { presets.refresh(); presets.toFront (false); }
+    };
+    presetsButton.setTooltip ("The preset library on the Mac: recall, and import from the unit");
+    presets.onClose = [this] { presets.setVisible (false); presetsButton.setToggleState (false, juce::dontSendNotification); };
+    addChildComponent (presets);
+    for (auto* b : { &getButton, &sendButton, &undoButton, &backupButton, &saveButton, &openButton, &logButton, &presetsButton })
         addAndMakeVisible (b);
     getButton.setToggleState (true, juce::dontSendNotification);
     getButton.setClickingTogglesState (false);
@@ -402,6 +546,7 @@ void Studio400Editor::showAssignMenu (int module, int number)
 void Studio400Editor::changeListenerCallback (juce::ChangeBroadcaster*)
 {
     rebuild();
+    if (presets.isVisible()) presets.updateImportState();
     const auto s = proc.takeStatus();
     if (s.isNotEmpty())
         statusLabel.setText (s, juce::dontSendNotification);
@@ -654,7 +799,11 @@ void Studio400Editor::resized()
     pair (undoButton, backupButton);
     left.removeFromTop (22);
     pair (saveButton, openButton);
-    logButton.setBounds (left.removeFromTop (24).removeFromLeft (left.getWidth() / 2 - 4));
+    {
+        auto r = left.removeFromTop (24);
+        logButton.setBounds (r.removeFromLeft (r.getWidth() / 2 - 4));
+        presetsButton.setBounds (r.removeFromRight (r.getWidth() - 8));
+    }
     left.removeFromTop (28);
     for (auto& r : autoRows)
     {
@@ -668,6 +817,7 @@ void Studio400Editor::resized()
     const int rightX = leftW + 12, rightW = W - leftW - 24;
     defaultBox.setBounds (rightX + rightW - 230, headerH + 76, 230, 30);
     viewport.setBounds (rightX, headerH + 116, rightW, getHeight() - headerH - statusH - 122);
+    presets.setBounds (leftW, headerH, getWidth() - leftW, getHeight() - headerH - statusH);
 
     // group cards, flowing left to right
     const int areaW = viewport.getWidth() - 12, gap = 10;

@@ -45,6 +45,31 @@ private:
     int autoSlot = -1;
 };
 
+// The preset library: program files on the Mac, recall to the unit, import from the unit's User programs.
+class PresetsPanel : public juce::Component, private juce::ListBoxModel
+{
+public:
+    explicit PresetsPanel (Studio400Processor&);
+    void refresh();
+    void updateImportState();
+    void resized() override;
+    void paint (juce::Graphics&) override;
+    std::function<void()> onClose;
+private:
+    int getNumRows() override { return (int) shown.size(); }
+    void paintListBoxItem (int row, juce::Graphics&, int w, int h, bool selected) override;
+    void listBoxItemDoubleClicked (int row, const juce::MouseEvent&) override;
+    void recallSelected();
+    void applyFilter();
+    Studio400Processor& proc;
+    std::vector<Studio400Processor::PresetInfo> all, shown;
+    juce::ListBox list;
+    juce::TextEditor search;
+    juce::TextButton recallButton { "RECALL" }, finderButton { "SHOW IN FINDER" }, closeButton { "CLOSE" }, importButton { "IMPORT" };
+    juce::Slider fromBox, toBox;
+    juce::Label importLabel;
+};
+
 class Studio400Editor : public juce::AudioProcessorEditor,
                         private juce::ChangeListener,
                         private juce::Timer
@@ -85,10 +110,11 @@ private:
     juce::TextButton userBank { "USER" }, factoryBank { "FACTORY" }, loadButton { "LOAD" };
     juce::Slider programNumber;
     juce::TextButton getButton { "GET" }, undoButton { "UNDO" }, backupButton { "BACKUP" },
-                     logButton { "SAVE LOG" }, saveButton { "SAVE" }, openButton { "OPEN" }, sendButton { "SEND" };
+                     logButton { "SAVE LOG" }, presetsButton { "PRESETS" }, saveButton { "SAVE" }, openButton { "OPEN" }, sendButton { "SEND" };
     std::array<juce::TextButton, Studio400Processor::numAutoSlots> autoRows;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::Label statusLabel;
+    PresetsPanel presets { proc };
     juce::Array<juce::MidiDeviceInfo> outDevices, inDevices;
 
     // modules

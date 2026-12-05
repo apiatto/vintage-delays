@@ -537,6 +537,12 @@ void Studio400Processor::timerCallback()
     }
     if (backup.active && now - backup.startedMs > backupTimeoutMs)
         finishBackupIfComplete (true);
+    if (import.active && now - import.stepStartedMs > 6000.0)
+    {
+        ++import.done;   // no answer for this program: skip it
+        if (import.current < import.last) importStep (import.current + 1);
+        else importFinish ("Import done (some programs did not answer)");
+    }
 }
 
 void Studio400Processor::handle (const sx::Parsed& p, const juce::MemoryBlock& raw)
@@ -605,6 +611,37 @@ void Studio400Processor::handle (const sx::Parsed& p, const juce::MemoryBlock& r
             else if (p.requested < (int) modules.size() && ! p.modules.empty())
                 modules[(size_t) p.requested].values = p.modules[0].values;
             loadPending = false;
+            if (p.requested == 0x7f && ! pendingRecall.empty())
+            {
+                bool same = pendingRecall.size() == modules.size();
+                for (size_t i = 0; same && i < modules.size(); ++i)
+                    same = pendingRecall[i].classId == modules[i].classId && pendingRecall[i].effectId == modules[i].effectId;
+                if (same)
+                {
+                    modules = std::move (pendingRecall);
+                    programName = pendingRecallName;
+                    sendAllValues();
+                }
+                else
+                    status ("The program loaded for this preset now has other effects: values not sent");
+                pendingRecall.clear();
+                sendChangeMessage();
+                break;
+            }
+            if (p.requested == 0x7f && import.active && programBank == 0 && programNumber == import.current)
+            {
+                auto name = programName.trim();
+                if (name.isEmpty()) name = "Program " + juce::String (import.current + 1);
+                const auto safe = juce::File::createLegalFileName (name);
+                const auto f = import.folder.getChildFile ("U" + juce::String (import.current + 1).paddedLeft ('0', 3) + " " + safe + ".syx");
+                if (saveProgramFile (f)) ++import.saved;
+                ++import.done;
+                get = Get::idle;
+                if (import.current < import.last) importStep (import.current + 1);
+                else importFinish ("Import done");
+                sendChangeMessage();
+                break;
+            }
             if (get == Get::values || p.requested == 0x7f)
             {
                 get = Get::idle;
@@ -717,13 +754,13 @@ bool Studio400Processor::saveProgramFile (const juce::File& file) const
     return file.replaceWithData (data.getData(), data.getSize());
 }
 
-bool Studio400Processor::openProgramFile (const juce::File& file)
+bool Studio400Processor::readProgramFile (const juce::File& file, std::vector<ModuleState>& loaded)
 {
     juce::MemoryBlock data;
     if (! file.loadFileAsData (data))
         return false;
     const auto* d = static_cast<const uint8_t*> (data.getData());
-    std::vector<ModuleState> loaded;
+    loaded.clear();
     bool gotValues = false;
     for (size_t i = 0; i < data.getSize(); ++i)
     {
@@ -745,14 +782,148 @@ bool Studio400Processor::openProgramFile (const juce::File& file)
         }
         i = end;
     }
-    if (! gotValues)
+    return gotValues;
+}
+
+bool Studio400Processor::openProgramFile (const juce::File& file)
+{
+    std::vector<ModuleState> loaded;
+    if (! readProgramFile (file, loaded))
         return false;
     modules = std::move (loaded);
     programKnown = true;
-    programName = file.getFileNameWithoutExtension();
+    int b, n; juce::String name;
+    parseOrigin (file.getFileNameWithoutExtension(), b, n, name);
+    programName = name;
     sendChangeMessage();
     sendAllValues();
     return true;
+}
+
+//==============================================================================
+// Presets
+
+void Studio400Processor::parseOrigin (const juce::String& fileName, int& bank, int& number, juce::String& name)
+{
+    bank = number = -1;
+    name = fileName;
+    const auto c = fileName.substring (0, 1);
+    const auto digits = fileName.substring (1, 4);
+    if ((c == "U" || c == "F") && digits.containsOnly ("0123456789") && digits.length() == 3 && fileName.substring (4, 5) == " ")
+    {
+        bank = c == "U" ? 0 : 1;
+        number = digits.getIntValue() - 1;
+        name = fileName.substring (5).trim();
+    }
+}
+
+juce::String Studio400Processor::suggestedPresetName() const
+{
+    auto name = programName.trim();
+    if (name.isEmpty()) name = "Program";
+    if (programBank < 0 || programNumber < 0)
+        return name;
+    return (programBank == 0 ? "U" : "F") + juce::String (programNumber + 1).paddedLeft ('0', 3) + " " + name;
+}
+
+std::vector<Studio400Processor::PresetInfo> Studio400Processor::listPresets() const
+{
+    std::vector<PresetInfo> out;
+    for (const auto& f : getProgramsFolder().findChildFiles (juce::File::findFiles, true, "*.syx"))
+    {
+        PresetInfo info;
+        info.file = f;
+        parseOrigin (f.getFileNameWithoutExtension(), info.bank, info.number, info.name);
+        std::vector<ModuleState> mods;
+        if (readProgramFile (f, mods))
+            for (const auto& m : mods)
+                if (m.isEffect())
+                    info.effects << (info.effects.isEmpty() ? "" : " + ") << s400::shortFxName (m.effectId);
+        out.push_back (info);
+    }
+    std::sort (out.begin(), out.end(), [] (const PresetInfo& a, const PresetInfo& b)
+    {
+        if ((a.bank >= 0) != (b.bank >= 0)) return a.bank >= 0;
+        if (a.bank != b.bank) return a.bank < b.bank;
+        if (a.number != b.number) return a.number < b.number;
+        return a.name.compareIgnoreCase (b.name) < 0;
+    });
+    return out;
+}
+
+bool Studio400Processor::recallPreset (const juce::File& file)
+{
+    std::vector<ModuleState> loaded;
+    if (! readProgramFile (file, loaded))
+    {
+        status ("Not a Studio 400 program: " + file.getFileName());
+        return false;
+    }
+    int bank, number; juce::String name;
+    parseOrigin (file.getFileNameWithoutExtension(), bank, number, name);
+    bool same = unitLayout.size() == loaded.size();
+    for (size_t i = 0; same && i < loaded.size(); ++i)
+        same = unitLayout[i].first == loaded[i].classId && unitLayout[i].second == loaded[i].effectId;
+    if (same || ! isOutputOpen() || bank < 0)
+    {
+        modules = std::move (loaded);
+        programKnown = true;
+        programName = name;
+        sendChangeMessage();
+        if (! same && bank < 0 && isOutputOpen())
+            status ("This preset has other effects and no program number: load a program with the same effects, then SEND");
+        else
+            sendAllValues();
+        return true;
+    }
+    // Other effects: load the program it came from, then send the values once its GET is in.
+    pendingRecall = std::move (loaded);
+    pendingRecallName = name;
+    selectProgram (bank, number);
+    status ("Loading " + juce::String (bank == 0 ? "User " : "Factory ") + juce::String (number + 1) + " for its effects, then the preset values");
+    return true;
+}
+
+void Studio400Processor::startImport (int from, int to)
+{
+    if (! isOutputOpen() || ! isInputOpen())
+    {
+        status ("IMPORT needs both MIDI ports");
+        return;
+    }
+    import = {};
+    import.active = true;
+    import.first = juce::jlimit (0, 99, juce::jmin (from, to));
+    import.last = juce::jlimit (0, 99, juce::jmax (from, to));
+    import.returnBank = programBank;
+    import.returnNumber = programNumber;
+    import.folder = getProgramsFolder().getChildFile ("From the unit " + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M"));
+    import.folder.createDirectory();
+    importStep (import.first);
+}
+
+void Studio400Processor::importStep (int number)
+{
+    import.current = number;
+    import.stepStartedMs = juce::Time::getMillisecondCounterHiRes();
+    selectProgram (0, number);
+    status ("Import: User " + juce::String (number + 1) + " (" + juce::String (import.done + 1) + " of " + juce::String (getImportTotal()) + ")");
+}
+
+void Studio400Processor::importFinish (const juce::String& why)
+{
+    const auto r = import;
+    import.active = false;
+    if (r.returnBank >= 0 && r.returnNumber >= 0)
+        selectProgram (r.returnBank, r.returnNumber);   // back to the program that was on the unit
+    status (why + ": " + juce::String (r.saved) + " programs saved in " + r.folder.getFileName());
+    sendChangeMessage();
+}
+
+void Studio400Processor::cancelImport()
+{
+    if (import.active)
+        importFinish ("Import stopped");
 }
 
 void Studio400Processor::sendAllValues()

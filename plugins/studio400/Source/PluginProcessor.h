@@ -93,6 +93,21 @@ public:
     bool openProgramFile (const juce::File&);   // loads it here and, when the unit has the same effects, sends it
     void sendAllValues();                       // every value to the unit's edit buffer (18h), nothing stored
 
+    // Presets: the program files in the Programs folder. A name starting "U041 " or "F003 " says which
+    // program of the unit it came from, so a preset with other effects can first load that program.
+    struct PresetInfo { juce::File file; juce::String name, effects; int bank = -1, number = -1; };
+    std::vector<PresetInfo> listPresets() const;
+    static void parseOrigin (const juce::String& fileName, int& bank, int& number, juce::String& name);
+    juce::String suggestedPresetName() const;   // "U041 Mono Delay Triplet" when the program is known
+    bool recallPreset (const juce::File&);      // to the unit's edit buffer; nothing is stored on the unit
+    // Import: reads User programs from..to (0-based) one by one (LOAD + GET) and saves each as a preset.
+    // It changes the unit's current program, never its memory.
+    void startImport (int from, int to);
+    void cancelImport();
+    bool isImporting() const { return import.active; }
+    int getImportDone() const { return import.done; }
+    int getImportTotal() const { return import.last - import.first + 1; }
+
     // Every SysEx received since the plug-in opened (or since the log was cleared).
     int getLogCount() const;
     bool saveLog (juce::File& written);
@@ -159,6 +174,15 @@ private:
     enum class Get { idle, config, values };
     Get get = Get::idle;
     double getStartedMs = 0.0, regetAtMs = 0.0;
+
+    struct Import { bool active = false; int first = 0, last = -1, current = -1, done = 0, saved = 0, returnBank = -1, returnNumber = -1;
+                    double stepStartedMs = 0.0; juce::File folder; };
+    Import import;
+    void importStep (int number);
+    void importFinish (const juce::String& why);
+    std::vector<ModuleState> pendingRecall;   // a preset waiting for its program to load
+    juce::String pendingRecallName;
+    static bool readProgramFile (const juce::File&, std::vector<ModuleState>&);
 
     struct Backup { bool active = false; double startedMs = 0.0; juce::MemoryBlock bulk, utilities, levels; };
     Backup backup;
