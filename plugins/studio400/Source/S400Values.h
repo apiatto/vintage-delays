@@ -15,14 +15,23 @@
 
 namespace s400
 {
-enum class ValueKind { raw, percent, signed99, plusOne, onOff, ms16, defaultType, modifier, inMode, outMode, wave, lfoSelect };
+enum class ValueKind { raw, percent, signed99, plusOne, onOff, ms16, defaultType, modifier, inMode, outMode, wave, lfoSelect, xoverType, freq, lpfType };
+
+// Crossover / filter frequencies, 25 Hz to 20 kHz in third octaves (manual pg. 17, 28): index 1Dh = 20 kHz (seen 5/12).
+inline const char* const freqNames[] = { "25Hz", "31.5Hz", "40Hz", "50Hz", "63Hz", "80Hz", "100Hz", "125Hz", "160Hz", "200Hz", "250Hz", "315Hz",
+    "400Hz", "500Hz", "630Hz", "800Hz", "1kHz", "1.25kHz", "1.6kHz", "2kHz", "2.5kHz", "3.15kHz", "4kHz", "5kHz", "6.3kHz", "8kHz",
+    "10kHz", "12.5kHz", "16kHz", "20kHz" };
+constexpr int numFreqs = 30;
 
 inline bool nameHas (const char* name, const char* part) { return std::string (name).find (part) != std::string::npos; }
 
 inline ValueKind kindOf (const char* name)
 {
     const std::string n (name);
-    if (n == "On/Off" || (nameHas (name, "X-Over") && ! nameHas (name, "Type"))) return ValueKind::onOff;
+    if (n == "X-Over Type") return ValueKind::xoverType;                  // 00 = LP (seen 5/12), 01 = HP
+    if (n == "X-Over" || n == "Frequency" || n == "Freq") return ValueKind::freq;   // "X-Over" alone: Rotary Speaker split
+    if (n == "LPF Type") return ValueKind::lpfType;                       // Pre / Post delay
+    if (n == "On/Off" || nameHas (name, "X-Over")) return ValueKind::onOff; // Primary / Secondary X-Over
     if (n == "Delay Time") return ValueKind::ms16;
     if (nameHas (name, "Pan") || n == "Balance" || nameHas (name, "FeedBack") || nameHas (name, "Feedback"))
         return ValueKind::signed99;
@@ -55,6 +64,9 @@ inline ValueRange rangeOf (ValueKind k)
         case ValueKind::signed99: return { 0, 198 };
         case ValueKind::onOff:    return { 0, 1 };
         case ValueKind::ms16:     return { 0, 2000 };
+        case ValueKind::xoverType:
+        case ValueKind::lpfType:  return { 0, 1 };
+        case ValueKind::freq:     return { 0, numFreqs - 1 };
         case ValueKind::plusOne:
         case ValueKind::defaultType:
         case ValueKind::modifier:
@@ -78,6 +90,9 @@ inline std::string formatValue (ValueKind k, int raw)
         case ValueKind::ms16:     return std::to_string (raw) + " ms";
         case ValueKind::inMode:   return raw == 6 ? "7 Quad Mono" : std::to_string (raw + 1);    // 6 = "Quad Mono" (seen 5/12)
         case ValueKind::outMode:  return raw == 3 ? "4 Stereo" : std::to_string (raw + 1);       // 3 = "Stereo" (seen 5/12)
+        case ValueKind::xoverType: return raw == 0 ? "LP" : raw == 1 ? "HP" : std::to_string (raw);
+        case ValueKind::lpfType:   return raw == 0 ? "Pre" : raw == 1 ? "Post" : std::to_string (raw);   // order not verified yet
+        case ValueKind::freq:      return raw >= 0 && raw < numFreqs ? freqNames[raw] : std::to_string (raw);
         case ValueKind::wave:      { static const char* w[] = { "Sin", "Tri", "SP1", "SP2", "SP3" }; return raw < 5 ? w[raw] : std::to_string (raw); }
         case ValueKind::lfoSelect: return raw == 0 ? "L-1" : raw == 1 ? "L-2" : std::to_string (raw);
         case ValueKind::modifier: return raw == 0xff ? "--" : std::to_string (raw);   // FF = not assigned

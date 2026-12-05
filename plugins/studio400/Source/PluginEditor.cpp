@@ -519,11 +519,14 @@ void Studio400Editor::refreshValues()
         moduleTabs[i]->setToggleState (i == selectedModule, juce::dontSendNotification);
         const auto& m = mods[(size_t) i];
         const bool on = ! m.values.empty() && proc.getValue (i, 0) != 0;
-        moduleTabs[i]->setAlpha (m.isEffect() && ! on ? 0.55f : 1.0f);
+        moduleTabs[i]->setAlpha (m.isEffect() && ! m.values.empty() && ! on ? 0.55f : 1.0f);
         if (i < onOffKeys.size())
         {
+            // No values read for this module (GET not answered): show it as unknown and do not send.
+            const bool known = ! m.values.empty();
+            onOffKeys[i]->setEnabled (known);
             onOffKeys[i]->setToggleState (on, juce::dontSendNotification);
-            onOffKeys[i]->setButtonText (on ? "ON" : "OFF");
+            onOffKeys[i]->setButtonText (! known ? "--" : on ? "ON" : "OFF");
         }
     }
 
@@ -788,7 +791,7 @@ void Studio400Editor::paintHeader (juce::Graphics& g)
     for (int i = 0; i < 4; ++i)
     {
         const float bx = r.getRight() - 190.0f, by = r.getY() + 8.0f + i * 11.0f;
-        g.drawText ("IN " + juce::String (i + 1), (int) bx, (int) by - 2, 34, 10, juce::Justification::left);
+        g.drawText ("GAIN " + juce::String (i + 1), (int) bx - 10, (int) by - 2, 44, 10, juce::Justification::left);
         const auto bar = juce::Rectangle<float> (bx + 36.0f, by, 140.0f, 6.0f);
         g.drawRect (bar, 1.0f);
         g.fillRect (bar.withWidth (140.0f * juce::jlimit (0, 100, levels[(size_t) i]) / 100.0f));

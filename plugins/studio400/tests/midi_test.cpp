@@ -96,6 +96,12 @@ int main()
         CHECK (s400::formatValue (s400::kindIn (dly, 7, 16), 119) == "+20");
         CHECK (s400::formatValue (s400::kindIn (dly, 6, 16), 700) == "700 ms");
         CHECK (s400::formatValue (s400::kindIn (dly, 12, 16), proc.getValue (2, 12)) == "-94");
+        // Reverb crossover (captured: X-Over Type 00 = LP, Frequency 1Dh = 20kHz).
+        const auto* rvb = s400::findFx (0x0c);
+        CHECK (s400::formatValue (s400::kindIn (rvb, 9, 25), 0) == "LP");
+        CHECK (s400::formatValue (s400::kindIn (rvb, 10, 25), 0x1d) == "20kHz");
+        CHECK (s400::formatValue (s400::kindIn (rvb, 11, 25), 1) == "On");
+        CHECK (s400::defaultName (0x0c, 0) == "BrightHall" && s400::defaultName (0x15, 0) == "PingPong1" && s400::defaultName (0x0c, 0xff) == "Custom");
         CHECK (s400::formatValue (s400::kindIn (dly, 11, 16), proc.getValue (2, 11)) == "75%");
         CHECK (s400::formatValue (s400::kindIn (proc.getModules()[0].fx(), 8, 25), proc.getValue (0, 8)) == "7");
         CHECK (s400::formatValue (s400::kindIn (proc.getModules()[0].fx(), 0, 25), proc.getValue (0, 0)) == "On");
