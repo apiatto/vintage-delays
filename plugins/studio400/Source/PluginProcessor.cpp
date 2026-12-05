@@ -897,6 +897,7 @@ bool Studio400Processor::recallPreset (const juce::File& file, bool loadOriginFi
     }
     int bank, number; juce::String name;
     parseOrigin (file.getFileNameWithoutExtension(), bank, number, name);
+    if (name.contains (" - before import")) name = name.upToFirstOccurrenceOf (" - before import", false, false).trim();
     bool same = unitLayout.size() == loaded.size();
     for (size_t i = 0; same && i < loaded.size(); ++i)
         same = unitLayout[i].first == loaded[i].classId && unitLayout[i].second == loaded[i].effectId;
@@ -941,6 +942,8 @@ void Studio400Processor::startImport (int from, int to, int bank)
     // older), keep it here and put it back at the end.
     import.preGet = true;
     import.stepStartedMs = juce::Time::getMillisecondCounterHiRes();
+    if (programBank >= 0 && programNumber >= 0 && programName.trim().isEmpty())
+        queue (sx::requestProgram (sysexChannel, programBank, programNumber), false);   // so the backup has its name
     requestGet();
     status ("Import: reading the unit's edit buffer first");
 }
