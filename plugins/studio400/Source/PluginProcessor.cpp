@@ -592,7 +592,8 @@ void Studio400Processor::handle (const sx::Parsed& p, const juce::MemoryBlock& r
             programKnown = true;
             if (! p.layoutOk)
                 status ("Module list (26h) does not match the documented layout: " + hex (raw));
-            if (get == Get::config)
+            // During IMPORT the module list can come late (the unit is still loading): ask for the values anyway.
+            if (get == Get::config || import.active)
             {
                 get = Get::values;
                 getStartedMs = juce::Time::getMillisecondCounterHiRes();
