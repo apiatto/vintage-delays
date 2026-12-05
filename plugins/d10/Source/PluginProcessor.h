@@ -1,0 +1,188 @@
+#pragma once
+
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_audio_utils/juce_audio_utils.h>
+#include <deque>
+#include "D10Map.h"
+
+// Hardware editor for the Roland D-10, built like the other editors of the repo: an instrument with a
+// silent output that opens the MIDI ports itself.
+//
+// The tone in edit is the Tone Temporary area of one part of the unit (Upper or Lower in Performance
+// mode, part 1-8 in Multi Timbral mode). Every tone parameter is a host parameter; a change goes to the
+// unit as one DT1 of one byte, which the unit plays at once without touching its memory. GET reads the
+// tone (and the patch in Performance mode) with RQ1; nothing at all is sent until GET or SEND.
+class D10Processor : public juce::AudioProcessor,
+                     public juce::ChangeBroadcaster,
+                     private juce::Timer,
+                     private juce::HighResolutionTimer,
+                     private juce::MidiInputCallback
+{
+public:
+    D10Processor();
+    ~D10Processor() override;
+
+    void prepareToPlay (double, int) override {}
+    void releaseResources() override {}
+    bool isBusesLayoutSupported (const BusesLayout&) const override;
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    using AudioProcessor::processBlock;
+
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+
+    const juce::String getName() const override { return JucePlugin_Name; }
+    bool acceptsMidi() const override { return true; }
+    bool producesMidi() const override { return false; }
+    bool isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override { return 0.0; }
+
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+
+    void getStateInformation (juce::MemoryBlock&) override;
+    void setStateInformation (const void*, int) override;
+
+    juce::AudioProcessorValueTreeState apvts;
+
+    // Host parameter ids
+    static juce::String commonId (int field) { return "c_" + juce::String (d10::commonFields()[(size_t) field].id); }
+    static juce::String muteId (int partial) { return "mute" + juce::String (partial + 1); }
+    static juce::String partialId (int partial, int field)
+    {
+        return "p" + juce::String (partial + 1) + "_" + juce::String (d10::partialFields()[(size_t) field].id);
+    }
+
+    // MIDI ports (message thread). An empty identifier closes the port.
+    void setOutputPort (const juce::String& identifier);
+    void setInputPort (const juce::String& identifier);
+    bool isOutputOpen() const;
+    bool isInputOpen() const;
+    juce::String getOutputPortName() const;
+    juce::String getInputPortName() const;
+
+    int getUnitNumber() const { return unitCached.load(); }   // 17-32; the device ID is one less
+    void setUnitNumber (int);
+    enum Mode { performance = 0, multi = 1 };
+    int getMode() const { return modeCached.load(); }
+    void setMode (int);
+    int getPart() const { return partCached.load(); }         // 0-7 (Performance: 0 = Upper, 1 = Lower)
+    void setPart (int);
+
+    // The tone as the parameters hold it, with its name.
+    d10::Tone getTone() const;
+    juce::String getToneName() const;
+    void setToneName (const juce::String&);
+    bool isSoundKnown() const { return soundKnown.load(); }   // read from the unit or sent to it
+
+    // Patch of Performance mode, as last read (message thread).
+    const d10::Patch& getPatch() const { return patch; }
+    bool isPatchKnown() const { return patchKnown; }
+    void setPatchValue (int offset, int value);
+
+    // Actions (message thread)
+    void requestGet();
+    void sendToUnit();
+    void undoEdits();                     // the tone as last read from the unit, sent again
+    void writeTone (int slot);            // i01-i64: reads the slot first and keeps a copy, then Write Request
+    void writePatch (int number);         // A11-B88, Performance mode only
+    void requestBackup();
+    bool loadSyx (const juce::File&);
+    bool saveSyx (const juce::File&) const;
+    juce::File getDataFolder() const;
+
+    // Tones i01-i64 from the last backup (names only until loaded).
+    struct UserTone { bool known = false; d10::Tone tone {}; };
+    const std::array<UserTone, 64>& getUserTones() const { return userTones; }
+    void loadUserTone (int slot);
+
+    juce::String takeStatus();
+    std::atomic<bool> midiInActivity { false }, midiOutActivity { false };
+
+    // For tests.
+    void stopSenderThreadForTest() { juce::HighResolutionTimer::stopTimer(); }
+    void runSenderTick (double nowMs) { senderTick (nowMs); }
+    void setMidiOutputForTest (std::function<void (const juce::MidiMessage&)> sink);
+    void receiveForTest (const juce::MidiMessage& m) { handleIncomingMidiMessage (nullptr, m); }
+    void applyIncomingForTest() { timerCallback(); }
+    void setNowForTest (double ms) { testNowMs = ms; }
+
+private:
+    static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
+    void timerCallback() override;
+    void hiResTimerCallback() override { senderTick (juce::Time::getMillisecondCounterHiRes()); }
+    void senderTick (double nowMs);
+    void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage&) override;
+    void send (const juce::MidiMessage&);
+    void queue (const d10::sysex::Bytes&);
+    void queueTone (const d10::Tone&);
+    void handle (const d10::sysex::Parsed&, const juce::MemoryBlock& raw);
+    void applyTone (const d10::Tone&);    // parameters from an image, without echoing it to the unit
+    d10::Tone toneFromParams() const;
+    void status (const juce::String&);
+    double now() const;
+    int device() const { return unitCached.load() - 1; }
+    static bool isHostedByValidator();
+    void openPortsFromState();
+    void rememberSettings();
+    void finishBackup();
+    void continueWrite();
+    void storeImages();
+
+    std::vector<std::atomic<float>*> commonValues, muteValues;
+    std::vector<std::vector<std::atomic<float>*>> partialValues;
+
+    // Name bytes (not a host parameter) and what was last sent / read.
+    std::array<char, d10::toneNameLength> nameChars {};
+    mutable juce::SpinLock imageLock;
+    d10::Tone lastSent {}, lastRead {};
+    std::atomic<bool> soundKnown { false }, applying { false };
+    d10::Patch patch {};
+    bool patchKnown = false;
+
+    std::atomic<int> unitCached { 17 }, modeCached { 0 }, partCached { 0 };
+
+    // GET
+    int pendingToneBytes = 0;
+    bool waitingTone = false, waitingPatch = false;
+    double getStartedMs = 0.0, regetAtMs = 0.0;
+    d10::Tone incomingTone {};
+    std::vector<bool> toneHave;
+
+    // Write
+    struct Write
+    {
+        enum Stage { idle, reading, writing } stage = idle;
+        bool isPatch = false;
+        int target = 0;
+        double startedMs = 0.0;
+        std::vector<d10::sysex::Bytes> before;
+    } write;
+
+    // Backup
+    struct Backup { bool active = false; double startedMs = 0.0, lastMs = 0.0; std::vector<d10::sysex::Bytes> messages; } backup;
+    std::array<UserTone, 64> userTones {};
+
+    juce::CriticalSection queueLock;
+    std::deque<d10::sysex::Bytes> outQueue;
+    double nextSendMs = 0.0;
+    static constexpr double gapMs = 20.0;
+
+    juce::CriticalSection inLock;
+    std::vector<juce::MemoryBlock> incoming;
+    juce::StringArray statusQueue;
+
+    juce::SpinLock portLock;
+    std::unique_ptr<juce::MidiOutput> midiOut;
+    std::unique_ptr<juce::MidiInput> midiIn;
+    juce::String outPortId, outPortName, inPortId, inPortName;
+    std::function<void (const juce::MidiMessage&)> testSink;
+    double testNowMs = -1.0;
+
+    juce::ApplicationProperties appProperties;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (D10Processor)
+};
