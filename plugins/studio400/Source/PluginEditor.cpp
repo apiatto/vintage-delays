@@ -229,10 +229,27 @@ PresetsPanel::PresetsPanel (Studio400Processor& p) : proc (p)
     importButton.onClick = [this]
     {
         if (proc.isImporting()) proc.cancelImport();
-        else proc.startImport ((int) fromBox.getValue() - 1, (int) toBox.getValue() - 1);
+        else proc.startImport ((int) fromBox.getValue() - 1, (int) toBox.getValue() - 1, factoryImport.getToggleState() ? 1 : 0);
         updateImportState();
     };
     importButton.setTooltip ("Loads each User program on the unit (LOAD + GET) and saves it here. It changes the program in use, never the unit's memory.");
+    for (auto* b : { &userImport, &factoryImport })
+    {
+        b->setRadioGroupId (4711);
+        b->setClickingTogglesState (true);
+        addAndMakeVisible (b);
+    }
+    userImport.setToggleState (true, juce::dontSendNotification);
+    auto setBank = [this] (bool factory)
+    {
+        const double top = factory ? 191.0 : 100.0;
+        fromBox.setRange (1.0, top, 1.0);
+        toBox.setRange (1.0, top, 1.0);
+        fromBox.setValue (1.0, juce::dontSendNotification);
+        toBox.setValue (top, juce::dontSendNotification);
+    };
+    userImport.onClick = [setBank] { setBank (false); };
+    factoryImport.onClick = [setBank] { setBank (true); };
     importLabel.setColour (juce::Label::textColourId, dim);
     importLabel.setFont (juce::FontOptions (12.5f));
     for (auto* c : std::initializer_list<juce::Component*> { &recallButton, &finderButton, &closeButton, &importButton, &importLabel })
@@ -263,7 +280,7 @@ void PresetsPanel::updateImportState()
     importButton.setButtonText (on ? "STOP" : "IMPORT");
     importLabel.setText (on ? "Reading " + juce::String (juce::jmin (proc.getImportDone() + 1, proc.getImportTotal())) + " of " + juce::String (proc.getImportTotal())
                                   + " from the unit. Do not touch its panel."
-                            : "Import User programs from the unit, from / to:",
+                            : "Import programs from the unit, from / to:",
                          juce::dontSendNotification);
     if (! on) refresh();
 }
@@ -329,6 +346,10 @@ void PresetsPanel::resized()
     toBox.setBounds (bottom.removeFromRight (110));
     bottom.removeFromRight (6);
     fromBox.setBounds (bottom.removeFromRight (110));
+    bottom.removeFromRight (8);
+    factoryImport.setBounds (bottom.removeFromRight (90));
+    bottom.removeFromRight (4);
+    userImport.setBounds (bottom.removeFromRight (70));
     bottom.removeFromRight (8);
     importLabel.setBounds (bottom);
     r.removeFromBottom (8);

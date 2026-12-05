@@ -65,7 +65,7 @@ private:
     std::vector<Studio400Processor::PresetInfo> all, shown;
     juce::ListBox list;
     juce::TextEditor search;
-    juce::TextButton recallButton { "RECALL" }, finderButton { "SHOW IN FINDER" }, closeButton { "CLOSE" }, importButton { "IMPORT" };
+    juce::TextButton recallButton { "RECALL" }, finderButton { "SHOW IN FINDER" }, closeButton { "CLOSE" }, importButton { "IMPORT" }, userImport { "USER" }, factoryImport { "FACTORY" };
     juce::Slider fromBox, toBox;
     juce::Label importLabel;
 };

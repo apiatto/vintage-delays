@@ -628,12 +628,12 @@ void Studio400Processor::handle (const sx::Parsed& p, const juce::MemoryBlock& r
                 sendChangeMessage();
                 break;
             }
-            if (p.requested == 0x7f && import.active && programBank == 0 && programNumber == import.current)
+            if (p.requested == 0x7f && import.active && programBank == import.bank && programNumber == import.current)
             {
                 auto name = programName.trim();
                 if (name.isEmpty()) name = "Program " + juce::String (import.current + 1);
                 const auto safe = juce::File::createLegalFileName (name);
-                const auto f = import.folder.getChildFile ("U" + juce::String (import.current + 1).paddedLeft ('0', 3) + " " + safe + ".syx");
+                const auto f = import.folder.getChildFile ((import.bank == 1 ? "F" : "U") + juce::String (import.current + 1).paddedLeft ('0', 3) + " " + safe + ".syx");
                 if (saveProgramFile (f)) ++import.saved;
                 ++import.done;
                 get = Get::idle;
@@ -884,7 +884,7 @@ bool Studio400Processor::recallPreset (const juce::File& file, bool loadOriginFi
     return true;
 }
 
-void Studio400Processor::startImport (int from, int to)
+void Studio400Processor::startImport (int from, int to, int bank)
 {
     if (! isOutputOpen() || ! isInputOpen())
     {
@@ -893,11 +893,13 @@ void Studio400Processor::startImport (int from, int to)
     }
     import = {};
     import.active = true;
-    import.first = juce::jlimit (0, 99, juce::jmin (from, to));
-    import.last = juce::jlimit (0, 99, juce::jmax (from, to));
+    import.bank = bank == 1 ? 1 : 0;
+    const int top = import.bank == 1 ? 190 : 99;
+    import.first = juce::jlimit (0, top, juce::jmin (from, to));
+    import.last = juce::jlimit (0, top, juce::jmax (from, to));
     import.returnBank = programBank;
     import.returnNumber = programNumber;
-    import.folder = getProgramsFolder().getChildFile ("From the unit " + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M"));
+    import.folder = getProgramsFolder().getChildFile ((import.bank == 1 ? "Factory " : "From the unit ") + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M"));
     import.folder.createDirectory();
     // Changing program loses the edits in the unit's edit buffer: keep them here and put them back at the end.
     if (! modules.empty())
@@ -914,8 +916,8 @@ void Studio400Processor::importStep (int number)
 {
     import.current = number;
     import.stepStartedMs = juce::Time::getMillisecondCounterHiRes();
-    selectProgram (0, number);
-    status ("Import: User " + juce::String (number + 1) + " (" + juce::String (import.done + 1) + " of " + juce::String (getImportTotal()) + ")");
+    selectProgram (import.bank, number);
+    status ("Import: " + juce::String (import.bank == 1 ? "Factory " : "User ") + juce::String (number + 1) + " (" + juce::String (import.done + 1) + " of " + juce::String (getImportTotal()) + ")");
 }
 
 void Studio400Processor::importFinish (const juce::String& why)
