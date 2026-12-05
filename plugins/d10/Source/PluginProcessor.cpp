@@ -341,6 +341,7 @@ void D10Processor::setMode (int m)
     if (m == modeCached.load())
         return;
     modeCached = m;
+    partHasUndo.fill (false);
     if (m == performance && partCached.load() > 1)
         partCached = 0;
     soundKnown = false;   // another tone area: nothing goes out until it is read or sent
@@ -354,6 +355,15 @@ void D10Processor::setPart (int p)
     p = juce::jlimit (0, modeCached.load() == performance ? 1 : 7, p);
     if (p == partCached.load())
         return;
+    if (soundKnown.load())
+    {
+        // Remember this part's UNDO reference and its edited state, so that coming back to it
+        // (with the unit still holding those edits) UNDO still reaches the tone read before them.
+        const auto old = (size_t) partCached.load();
+        partLeft[old] = toneFromParams();
+        partUndo[old] = lastRead;
+        partHasUndo[old] = true;
+    }
     partCached = p;
     soundKnown = false;
     if (isOutputOpen() && isInputOpen())
@@ -765,8 +775,12 @@ void D10Processor::handle (const sx::Parsed& p, const juce::MemoryBlock& raw)
         // UNDO goes back to the tone as the unit had it before the editor changed it: a GET that only
         // reads back the editor's own edits keeps that reference; any other tone becomes the new one.
         const bool ownEdits = soundKnown.load() && incomingTone == toneFromParams();
-        if (! ownEdits)
+        const auto part = (size_t) partCached.load();
+        if (! soundKnown.load() && partHasUndo[part] && incomingTone == partLeft[part])
+            lastRead = partUndo[part];   // back on a part edited earlier: same UNDO reference
+        else if (! ownEdits)
             lastRead = incomingTone;
+        partHasUndo[part] = false;
         applyTone (incomingTone);
         soundKnown = true;
         waitingTone = false;

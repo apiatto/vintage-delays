@@ -139,6 +139,8 @@ private:
     std::array<char, d10::toneNameLength> nameChars {};
     mutable juce::SpinLock imageLock;
     d10::Tone lastSent {}, lastRead {}, toneBase {};
+    std::array<d10::Tone, 8> partUndo {}, partLeft {};   // per part: UNDO reference and state when left
+    std::array<bool, 8> partHasUndo {};
     std::atomic<bool> soundKnown { false }, applying { false };
     d10::Patch patch {};
     bool patchKnown = false;

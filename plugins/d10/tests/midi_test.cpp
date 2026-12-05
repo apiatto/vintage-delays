@@ -147,6 +147,30 @@ int main()
         sent.clear();
     }
 
+    // Upper edited, switch to Lower and back: UNDO on Upper still returns to the tone read first.
+    {
+        const auto upperEdited = proc.getTone();
+        proc.setPart (1);
+        auto lowerTone = d10::initTone();
+        d10::setToneName (lowerTone, "Lower One");
+        for (auto& m : sx::dataSetChunks (0x10, sx::toneTemp (1), lowerTone.data(), lowerTone.size()))
+            feed (m);
+        CHECK (proc.getToneName() == "Lower One");
+        proc.setPart (0);
+        for (auto& m : sx::dataSetChunks (0x10, sx::toneTemp (0), upperEdited.data(), upperEdited.size()))
+            feed (m);
+        CHECK (proc.getTone() == upperEdited);
+        sent.clear();
+        proc.undoEdits();
+        drain();
+        CHECK (proc.getTone() == unitTone);
+        proc.setToneName ("Fat Bross");
+        set (D10Processor::muteId (3), 0);
+        set (D10Processor::partialId (1, cutoff), 60);
+        drain();
+        sent.clear();
+    }
+
     // Patch edit goes to the patch temporary area; a new upper tone is read back.
     sent.clear();
     proc.setPatchValue (d10::patchOff::upperNumber, 9);
