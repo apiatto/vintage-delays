@@ -303,6 +303,10 @@ s400::ValueKind Studio400Processor::getKind (int module, int parameter) const
     const auto& m = modules[(size_t) module];
     if (m.classId == 0x01)
         return s400::ValueKind::modifier;
+    if (m.classId >= 0x07 && m.classId <= 0x0a && parameter == 0)
+        return s400::ValueKind::inMode;
+    if (m.classId >= 0x02 && m.classId <= 0x05)
+        return parameter == 0 ? s400::ValueKind::outMode : parameter == 1 ? s400::ValueKind::percent : s400::ValueKind::raw;
     return s400::kindIn (m.fx(), parameter, m.values.size());
 }
 

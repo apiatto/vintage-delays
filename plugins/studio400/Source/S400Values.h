@@ -14,7 +14,7 @@
 
 namespace s400
 {
-enum class ValueKind { raw, percent, signed99, plusOne, onOff, ms16, defaultType, modifier };
+enum class ValueKind { raw, percent, signed99, plusOne, onOff, ms16, defaultType, modifier, inMode, outMode };
 
 inline bool nameHas (const char* name, const char* part) { return std::string (name).find (part) != std::string::npos; }
 
@@ -57,6 +57,8 @@ inline ValueRange rangeOf (ValueKind k)
         case ValueKind::plusOne:
         case ValueKind::defaultType:
         case ValueKind::modifier:
+        case ValueKind::inMode:
+        case ValueKind::outMode:
         case ValueKind::raw:      break;
     }
     return { 0, 255 };
@@ -71,11 +73,22 @@ inline std::string formatValue (ValueKind k, int raw)
         case ValueKind::plusOne:  return std::to_string (raw + 1);
         case ValueKind::onOff:    return raw ? "On" : "Off";
         case ValueKind::ms16:     return std::to_string (raw) + " ms";
+        case ValueKind::inMode:   return raw == 6 ? "7 Quad Mono" : std::to_string (raw + 1);    // 6 = "Quad Mono" (seen 5/12)
+        case ValueKind::outMode:  return raw == 3 ? "4 Stereo" : std::to_string (raw + 1);       // 3 = "Stereo" (seen 5/12)
         case ValueKind::modifier: return raw == 0xff ? "--" : std::to_string (raw);   // FF = not assigned
         case ValueKind::defaultType: return raw == 0xff ? "Edited" : std::to_string (raw);   // FF after any edit (seen 5/12)
         case ValueKind::raw:      break;
     }
     return std::to_string (raw);
+}
+
+// Names of the In Mode and Out Mode parameters (verified on the display 5/12: In Mode 06 = "7 Quad Mono",
+// Out Mode 03 = "4 Stereo", 32h = Lvl 50%). Empty when unknown.
+inline const char* ioParamName (int classId, int byteIndex)
+{
+    if (classId >= 0x07 && classId <= 0x0a) return byteIndex == 0 ? "Input Mode" : "";
+    if (classId >= 0x02 && classId <= 0x05) return byteIndex == 0 ? "Out Mode" : byteIndex == 1 ? "Out Level" : "";
+    return "";
 }
 
 // Where each parameter sits in a module's 24h value block. When the block is longer than the
