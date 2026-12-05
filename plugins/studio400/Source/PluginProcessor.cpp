@@ -1,0 +1,586 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+
+namespace sx = s400::sysex;
+
+namespace
+{
+constexpr int senderIntervalMs = 2;
+constexpr double replyTimeoutMs = 2500.0;
+constexpr double backupTimeoutMs = 240000.0;   // the bulk dump of 100 programs "may take several minutes"
+
+juce::String findDevice (const juce::Array<juce::MidiDeviceInfo>& devices, const juce::String& id, const juce::String& name)
+{
+    for (const auto& d : devices)
+        if (id.isNotEmpty() && d.identifier == id)
+            return d.identifier;
+    for (const auto& d : devices)
+        if (name.isNotEmpty() && d.name == name)
+            return d.identifier;
+    // Nothing chosen yet: a port named after the unit, else the USB Uno.
+    if (id.isEmpty() && name.isEmpty())
+    {
+        for (const auto& d : devices)
+            if (d.name.toLowerCase().contains ("studio 400") || d.name.toLowerCase().contains ("studio400"))
+                return d.identifier;
+        for (const auto& d : devices)
+            if (d.name.toLowerCase().contains ("uno"))
+                return d.identifier;
+    }
+    return {};
+}
+
+juce::MidiMessage toMidi (const sx::Bytes& b) { return juce::MidiMessage (b.data(), (int) b.size()); }
+
+juce::String hex (const juce::MemoryBlock& b, int maxBytes = 24)
+{
+    const auto n = juce::jmin ((int) b.getSize(), maxBytes);
+    return juce::String::toHexString (b.getData(), n, 1).toUpperCase() + (n < (int) b.getSize() ? " ..." : "");
+}
+} // namespace
+
+juce::String Studio400Processor::ModuleState::title() const
+{
+    if (classId == 0x01) return "MODIFIERS";
+    if (classId >= 0x07 && classId <= 0x0a) return "IN MODE";
+    if (classId >= 0x02 && classId <= 0x06) return "OUT MODE";
+    if (classId == 0x0e) return "DIGITAL I/O";
+    if (const auto* f = fx())
+        return f->name;
+    return "FX " + juce::String::toHexString (effectId).toUpperCase() + "h";
+}
+
+Studio400Processor::Studio400Processor()
+    : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true))
+{
+    juce::PropertiesFile::Options options;
+    options.applicationName = "Studio 400 Editor";
+    options.folderName = "Slopebox Audio";
+    options.filenameSuffix = ".settings";
+    options.osxLibrarySubFolder = "Application Support";
+    appProperties.setStorageParameters (options);
+    sysexChannel = juce::jlimit (1, 16, appProperties.getUserSettings()->getIntValue ("sysexChannel", 1));
+    openPortsFromSettings();
+
+    juce::Timer::startTimerHz (30);
+    juce::HighResolutionTimer::startTimer (senderIntervalMs);
+}
+
+Studio400Processor::~Studio400Processor()
+{
+    juce::HighResolutionTimer::stopTimer();
+    juce::Timer::stopTimer();
+    if (midiIn != nullptr)
+        midiIn->stop();
+    const juce::SpinLock::ScopedLockType lock (portLock);
+    midiIn.reset();
+    midiOut.reset();
+}
+
+bool Studio400Processor::isBusesLayoutSupported (const BusesLayout& layouts) const
+{
+    const auto out = layouts.getMainOutputChannelSet();
+    return out == juce::AudioChannelSet::stereo() || out == juce::AudioChannelSet::mono();
+}
+
+void Studio400Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+{
+    buffer.clear();
+    midi.clear();
+}
+
+//==============================================================================
+// MIDI ports
+
+void Studio400Processor::setOutputPort (const juce::String& identifier)
+{
+    std::unique_ptr<juce::MidiOutput> port;
+    juce::String name;
+    if (identifier.isNotEmpty())
+        if ((port = juce::MidiOutput::openDevice (identifier)) != nullptr)
+            name = port->getName();
+    {
+        const juce::SpinLock::ScopedLockType lock (portLock);
+        std::swap (midiOut, port);
+    }
+    outPortId = identifier;
+    outPortName = name;
+    rememberSettings();
+}
+
+void Studio400Processor::setInputPort (const juce::String& identifier)
+{
+    if (midiIn != nullptr)
+        midiIn->stop();
+    {
+        const juce::SpinLock::ScopedLockType lock (portLock);
+        midiIn.reset();
+    }
+    juce::String name;
+    if (identifier.isNotEmpty())
+        if (auto port = juce::MidiInput::openDevice (identifier, this))
+        {
+            name = port->getName();
+            port->start();
+            const juce::SpinLock::ScopedLockType lock (portLock);
+            midiIn = std::move (port);
+        }
+    inPortId = identifier;
+    inPortName = name;
+    rememberSettings();
+}
+
+bool Studio400Processor::isOutputOpen() const { return midiOut != nullptr || testSink != nullptr; }
+bool Studio400Processor::isInputOpen() const { return midiIn != nullptr; }
+
+// Plug-in validators load the plug-in and exercise it: with the hardware ports open that could send
+// SysEx to the unit, so under a validator no port is ever opened.
+bool Studio400Processor::isHostedByValidator()
+{
+    const auto host = juce::File::getSpecialLocation (juce::File::hostApplicationPath).getFileName().toLowerCase();
+    return host.contains ("auval") || host.contains ("pluginval") || host.contains ("_test");
+}
+
+void Studio400Processor::openPortsFromSettings()
+{
+    if (isHostedByValidator())
+        return;
+    auto* s = appProperties.getUserSettings();
+    const auto out = findDevice (juce::MidiOutput::getAvailableDevices(), s->getValue ("outPort"), s->getValue ("outPortName"));
+    const auto in = findDevice (juce::MidiInput::getAvailableDevices(), s->getValue ("inPort"), s->getValue ("inPortName"));
+    setOutputPort (out);
+    setInputPort (in);
+}
+
+void Studio400Processor::rememberSettings()
+{
+    if (isHostedByValidator())
+        return;
+    auto* s = appProperties.getUserSettings();
+    s->setValue ("outPort", outPortId);
+    s->setValue ("outPortName", outPortName);
+    s->setValue ("inPort", inPortId);
+    s->setValue ("inPortName", inPortName);
+    s->setValue ("sysexChannel", sysexChannel.load());
+    s->saveIfNeeded();
+}
+
+void Studio400Processor::setSysexChannel (int ch)
+{
+    sysexChannel = juce::jlimit (1, 16, ch);
+    rememberSettings();
+}
+
+void Studio400Processor::setMidiOutputForTest (std::function<void (const juce::MidiMessage&)> sink)
+{
+    const juce::SpinLock::ScopedLockType lock (portLock);
+    testSink = std::move (sink);
+}
+
+void Studio400Processor::send (const juce::MidiMessage& m)
+{
+    const juce::SpinLock::ScopedLockType lock (portLock);
+    if (testSink != nullptr)
+        testSink (m);
+    else if (midiOut != nullptr)
+        midiOut->sendMessageNow (m);
+    else
+        return;
+    midiOutActivity = true;
+}
+
+void Studio400Processor::queue (const sx::Bytes& b, bool coalesce)
+{
+    const juce::ScopedLock sl (queueLock);
+    if (coalesce)
+    {
+        // A newer value of the same parameter (same header, module and parameter) or the same request
+        // replaces the queued one: dragging a knob must not pile up messages.
+        const bool param = b.size() == 14 && b[6] == sx::proc::param;
+        const long compare = param ? 11 : (long) b.size();
+        for (auto& q : outQueue)
+            if (q.size() == b.size() && std::equal (b.begin(), b.begin() + compare, q.begin()))
+            {
+                q = b;
+                return;
+            }
+    }
+    outQueue.push_back (b);
+}
+
+void Studio400Processor::senderTick (double nowMs)
+{
+    if (! isOutputOpen() || nowMs < nextSendMs)
+        return;
+    sx::Bytes next;
+    {
+        const juce::ScopedLock sl (queueLock);
+        if (outQueue.empty())
+            return;
+        next = std::move (outQueue.front());
+        outQueue.pop_front();
+    }
+    send (toMidi (next));
+    nextSendMs = nowMs + gapMs;
+}
+
+//==============================================================================
+// Requests (message thread)
+
+void Studio400Processor::requestGet()
+{
+    if (! isOutputOpen())
+    {
+        status ("No MIDI output: choose the port to the Studio 400");
+        return;
+    }
+    get = Get::config;
+    getStartedMs = juce::Time::getMillisecondCounterHiRes();
+    queue (sx::simple (sysexChannel, sx::proc::requestConfig));
+    queue (sx::simple (sysexChannel, sx::proc::requestInputLevels));
+}
+
+void Studio400Processor::setValue (int module, int parameter, int value)
+{
+    if (module < 0 || module >= (int) modules.size())
+        return;
+    auto& m = modules[(size_t) module];
+    if (parameter >= (int) m.values.size())
+        m.values.resize ((size_t) parameter + 1, 0);
+    value = juce::jlimit (0, 255, value);
+    if (m.values[(size_t) parameter] == value)
+        return;
+    m.values[(size_t) parameter] = value;
+    if (! isOutputOpen())
+        return;
+    queue (sx::setParam (sysexChannel, module, parameter, value));
+    // A new effect type or default changes the module's whole parameter list: read it again.
+    if (m.isEffect() && (parameter == 1 || parameter == 2))
+        regetAtMs = juce::Time::getMillisecondCounterHiRes() + 400.0;
+}
+
+void Studio400Processor::selectProgram (int bank, int number)
+{
+    bank = juce::jlimit (0, 1, bank);
+    number = juce::jlimit (0, bank == 0 ? 99 : 190, number);
+    if (! isOutputOpen())
+    {
+        status ("No MIDI output: choose the port to the Studio 400");
+        return;
+    }
+    programBank = bank;
+    programNumber = number;
+    programName.clear();
+    queue (sx::selectProgram (sysexChannel, bank, number), false);
+    queue (sx::requestProgram (sysexChannel, bank, number), false);
+    regetAtMs = juce::Time::getMillisecondCounterHiRes() + 300.0;
+    sendChangeMessage();
+}
+
+void Studio400Processor::requestUndo()
+{
+    if (! isOutputOpen())
+        return;
+    queue (sx::simple (sysexChannel, sx::proc::resetProgram), false);
+    regetAtMs = juce::Time::getMillisecondCounterHiRes() + 300.0;
+    status ("Edits undone: the unit reloaded the stored program");
+}
+
+void Studio400Processor::pressKey (uint8_t code)
+{
+    if (isOutputOpen())
+        queue (sx::keyScan (sysexChannel, code), false);
+}
+
+juce::File Studio400Processor::getDataFolder() const
+{
+    return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Studio 400 Editor");
+}
+
+void Studio400Processor::requestBackup()
+{
+    if (! isOutputOpen() || ! isInputOpen())
+    {
+        status ("BACKUP needs both MIDI ports");
+        return;
+    }
+    backup = {};
+    backup.active = true;
+    backup.startedMs = juce::Time::getMillisecondCounterHiRes();
+    queue (sx::simple (sysexChannel, sx::proc::requestUtilities), false);
+    queue (sx::simple (sysexChannel, sx::proc::requestInputLevels), false);
+    queue (sx::simple (sysexChannel, sx::proc::requestBulk), false);
+    status ("Backup: waiting for the bulk dump (can take minutes)");
+}
+
+void Studio400Processor::finishBackupIfComplete (bool timedOut)
+{
+    if (! backup.active || (backup.bulk.isEmpty() && ! timedOut))
+        return;
+    backup.active = false;
+    if (backup.bulk.isEmpty())
+    {
+        status ("Backup: no bulk dump from the unit (check SysEx DevChnl and MIDI Merge)");
+        return;
+    }
+    const auto folder = getDataFolder().getChildFile ("Backup " + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M-%S"));
+    folder.createDirectory();
+    folder.getChildFile ("User programs (bulk).syx").replaceWithData (backup.bulk.getData(), backup.bulk.getSize());
+    if (! backup.utilities.isEmpty())
+        folder.getChildFile ("Utilities.syx").replaceWithData (backup.utilities.getData(), backup.utilities.getSize());
+    if (! backup.levels.isEmpty())
+        folder.getChildFile ("Input levels.syx").replaceWithData (backup.levels.getData(), backup.levels.getSize());
+    status ("Backup saved: " + folder.getFileName() + " (" + juce::String ((int) backup.bulk.getSize()) + " bytes)");
+}
+
+//==============================================================================
+// Incoming
+
+void Studio400Processor::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& m)
+{
+    if (! m.isSysEx())
+        return;
+    midiInActivity = true;
+    const juce::ScopedLock sl (inLock);
+    incoming.emplace_back (m.getRawData(), (size_t) m.getRawDataSize());
+}
+
+void Studio400Processor::timerCallback()
+{
+    std::vector<juce::MemoryBlock> batch;
+    {
+        const juce::ScopedLock sl (inLock);
+        std::swap (batch, incoming);
+        for (const auto& b : batch)
+            log.push_back (b);
+    }
+    for (const auto& raw : batch)
+        handle (sx::parse (static_cast<const uint8_t*> (raw.getData()), raw.getSize()), raw);
+
+    const auto now = juce::Time::getMillisecondCounterHiRes();
+    if (regetAtMs > 0.0 && now >= regetAtMs)
+    {
+        regetAtMs = 0.0;
+        requestGet();
+    }
+    if (get != Get::idle && now - getStartedMs > replyTimeoutMs)
+    {
+        status (get == Get::config ? "No answer to GET: check the MIDI IN port, SysEx DevChnl and MIDI Merge OFF"
+                                   : "Module list received, but no values (24h)");
+        get = Get::idle;
+    }
+    if (backup.active && now - backup.startedMs > backupTimeoutMs)
+        finishBackupIfComplete (true);
+}
+
+void Studio400Processor::handle (const sx::Parsed& p, const juce::MemoryBlock& raw)
+{
+    using K = sx::Parsed::Kind;
+    if (p.kind == K::none || p.kind == K::foreign)
+        return;
+    if (p.channel != sysexChannel.load())
+        status ("The unit answers on SysEx channel " + juce::String (p.channel) + ": channel set to match");
+    if (p.channel != sysexChannel.load())
+        setSysexChannel (p.channel);
+
+    switch (p.kind)
+    {
+        case K::config:
+        {
+            std::vector<ModuleState> next;
+            for (const auto& m : p.modules)
+            {
+                ModuleState s;
+                s.classId = m.classId;
+                s.effectId = m.effectId;
+                // Keep the values of an unchanged module until 24h arrives.
+                const auto i = next.size();
+                if (i < modules.size() && modules[i].classId == m.classId && modules[i].effectId == m.effectId)
+                    s.values = modules[i].values;
+                next.push_back (std::move (s));
+            }
+            modules = std::move (next);
+            programKnown = true;
+            if (! p.layoutOk)
+                status ("Module list (26h) does not match the documented layout: " + hex (raw));
+            if (get == Get::config)
+            {
+                get = Get::values;
+                getStartedMs = juce::Time::getMillisecondCounterHiRes();
+                queue (sx::requestAllParams (sysexChannel));
+            }
+            sendChangeMessage();
+            break;
+        }
+
+        case K::allParams:
+        {
+            layoutConfirmed = p.layoutOk;
+            if (p.requested == 0x7f)
+            {
+                for (size_t i = 0; i < p.modules.size(); ++i)
+                {
+                    if (i >= modules.size())
+                        modules.emplace_back();
+                    modules[i].values = p.modules[i].values;
+                }
+            }
+            else if (p.requested < (int) modules.size() && ! p.modules.empty())
+                modules[(size_t) p.requested].values = p.modules[0].values;
+            if (get == Get::values)
+            {
+                get = Get::idle;
+                int count = 0;
+                for (const auto& m : modules) count += (int) m.values.size();
+                status (p.layoutOk ? "GET: " + juce::String ((int) modules.size()) + " modules, " + juce::String (count) + " values"
+                                   : "GET: values (24h) do not match the documented layout, saved in the log");
+            }
+            sendChangeMessage();
+            break;
+        }
+
+        case K::param:
+            if (p.module < (int) modules.size())
+            {
+                auto& v = modules[(size_t) p.module].values;
+                if (p.parameter >= (int) v.size())
+                    v.resize ((size_t) p.parameter + 1, 0);
+                v[(size_t) p.parameter] = p.value;
+                sendChangeMessage();
+            }
+            break;
+
+        case K::inputLevels:
+            for (size_t i = 0; i < 4 && i < p.levels.size(); ++i)
+                inputLevels[i] = p.levels[i];
+            if (backup.active) backup.levels = raw;
+            sendChangeMessage();
+            break;
+
+        case K::utilities:
+            if (backup.active) backup.utilities = raw;
+            break;
+
+        case K::program:
+            if (p.bank == programBank && p.program == programNumber)
+                programName = p.name;
+            sendChangeMessage();
+            break;
+
+        case K::bulk:
+            if (backup.active)
+            {
+                backup.bulk = raw;
+                finishBackupIfComplete (false);
+            }
+            else
+                status ("Bulk dump received (" + juce::String ((int) raw.getSize()) + " bytes): in the log");
+            break;
+
+        case K::keyAccepted:
+            if (p.keyCode == 0)
+                status ("The unit refused a button press");
+            break;
+
+        default:
+            status ("SysEx " + juce::String::toHexString (p.procedure).toUpperCase() + "h received: in the log");
+            break;
+    }
+}
+
+//==============================================================================
+// Log and status
+
+int Studio400Processor::getLogCount() const
+{
+    const juce::ScopedLock sl (inLock);
+    return (int) log.size();
+}
+
+bool Studio400Processor::saveLog (juce::File& written)
+{
+    juce::MemoryBlock all;
+    {
+        const juce::ScopedLock sl (inLock);
+        for (const auto& b : log)
+            all.append (b.getData(), b.getSize());
+    }
+    if (all.isEmpty())
+        return false;
+    const auto folder = getDataFolder().getChildFile ("Log");
+    folder.createDirectory();
+    written = folder.getChildFile ("Received " + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M-%S") + ".syx");
+    return written.replaceWithData (all.getData(), all.getSize());
+}
+
+void Studio400Processor::clearLog()
+{
+    const juce::ScopedLock sl (inLock);
+    log.clear();
+}
+
+void Studio400Processor::status (const juce::String& s)
+{
+    statusQueue.add (s);
+    sendChangeMessage();
+}
+
+juce::String Studio400Processor::takeStatus()
+{
+    if (statusQueue.isEmpty())
+        return {};
+    const auto s = statusQueue[statusQueue.size() - 1];
+    statusQueue.clear();
+    return s;
+}
+
+//==============================================================================
+// State: the program as last read, so a project reopens with the same panel. Nothing is sent on load.
+
+void Studio400Processor::getStateInformation (juce::MemoryBlock& dest)
+{
+    juce::ValueTree t ("Studio400State");
+    t.setProperty ("bank", programBank, nullptr);
+    t.setProperty ("number", programNumber, nullptr);
+    t.setProperty ("name", programName, nullptr);
+    t.setProperty ("known", programKnown, nullptr);
+    for (const auto& m : modules)
+    {
+        juce::ValueTree c ("Module");
+        c.setProperty ("class", m.classId, nullptr);
+        c.setProperty ("effect", m.effectId, nullptr);
+        juce::StringArray v;
+        for (auto x : m.values) v.add (juce::String (x));
+        c.setProperty ("values", v.joinIntoString (" "), nullptr);
+        t.appendChild (c, nullptr);
+    }
+    juce::MemoryOutputStream out (dest, false);
+    t.writeToStream (out);
+}
+
+void Studio400Processor::setStateInformation (const void* data, int size)
+{
+    const auto t = juce::ValueTree::readFromData (data, (size_t) size);
+    if (! t.hasType ("Studio400State"))
+        return;
+    programBank = t.getProperty ("bank", -1);
+    programNumber = t.getProperty ("number", -1);
+    programName = t.getProperty ("name").toString();
+    programKnown = t.getProperty ("known", false);
+    modules.clear();
+    for (const auto& c : t)
+    {
+        ModuleState m;
+        m.classId = c.getProperty ("class");
+        m.effectId = c.getProperty ("effect");
+        for (const auto& s : juce::StringArray::fromTokens (c.getProperty ("values").toString(), " ", ""))
+            if (s.isNotEmpty())
+                m.values.push_back (s.getIntValue());
+        modules.push_back (std::move (m));
+    }
+    sendChangeMessage();
+}
+
+juce::AudioProcessorEditor* Studio400Processor::createEditor() { return new Studio400Editor (*this); }
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new Studio400Processor(); }

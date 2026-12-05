@@ -1,0 +1,150 @@
+#pragma once
+
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_audio_utils/juce_audio_utils.h>
+#include <deque>
+#include "S400Sysex.h"
+#include "S400FxTable.h"
+
+// Hardware editor for the DigiTech Studio 400, built like the other editors of the repo: an instrument
+// with a silent output that opens the MIDI ports itself (here the USB Uno).
+//
+// A Studio 400 program is a set of modules whose parameter lists depend on the effect loaded in each,
+// so the editor has no fixed host parameters: GET asks the unit for the module configuration (25h) and
+// for every current value (23h 7F), and the panel is built from that. A change goes to the unit as one
+// 18h message, which edits the unit's edit buffer only: nothing is stored until STORE on the unit.
+// Every SysEx message received is also kept in a session log that can be saved as .syx, for decoding.
+class Studio400Processor : public juce::AudioProcessor,
+                           public juce::ChangeBroadcaster,
+                           private juce::Timer,
+                           private juce::HighResolutionTimer,
+                           private juce::MidiInputCallback
+{
+public:
+    Studio400Processor();
+    ~Studio400Processor() override;
+
+    void prepareToPlay (double, int) override {}
+    void releaseResources() override {}
+    bool isBusesLayoutSupported (const BusesLayout&) const override;
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    using AudioProcessor::processBlock;
+
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+
+    const juce::String getName() const override { return JucePlugin_Name; }
+    bool acceptsMidi() const override { return true; }
+    bool producesMidi() const override { return false; }
+    bool isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override { return 0.0; }
+
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+
+    void getStateInformation (juce::MemoryBlock&) override;
+    void setStateInformation (const void*, int) override;
+
+    // MIDI ports (message thread). An empty identifier closes the port.
+    void setOutputPort (const juce::String& identifier);
+    void setInputPort (const juce::String& identifier);
+    bool isOutputOpen() const;
+    bool isInputOpen() const;
+    juce::String getOutputPortName() const { return outPortName; }
+    juce::String getInputPortName() const { return inPortName; }
+
+    int getSysexChannel() const { return sysexChannel.load(); }   // 1-16, UTILITY page 3
+    void setSysexChannel (int);
+
+    // The program as last read from the unit (message thread).
+    struct ModuleState
+    {
+        int classId = 0, effectId = 0;
+        std::vector<int> values;
+        bool isEffect() const { return s400::sysex::isEffectClass (classId); }
+        const s400::FxType* fx() const { return isEffect() ? s400::findFx (effectId) : nullptr; }
+        juce::String title() const;
+    };
+    const std::vector<ModuleState>& getModules() const { return modules; }
+    bool isProgramKnown() const { return programKnown; }
+    int getProgramBank() const { return programBank; }       // 0 User, 1 Factory, -1 unknown
+    int getProgramNumber() const { return programNumber; }   // 0-based
+    juce::String getProgramName() const { return programName; }
+    std::array<int, 4> getInputLevels() const { return inputLevels; }
+    bool isLayoutConfirmed() const { return layoutConfirmed; }   // the last 24h matched the documented layout
+
+    void setValue (int module, int parameter, int value);   // the copy here and, with a port open, the unit
+    void requestGet();
+    void selectProgram (int bank, int number);              // 1Fh, then the program's name (01h) and GET
+    void requestUndo();                                     // 20h: the unit reloads the stored program
+    void pressKey (uint8_t code);                           // 54h: a front-panel button
+    void requestBackup();                                   // 49h + 11h + 13h, written to a dated folder
+    juce::File getDataFolder() const;
+
+    // Every SysEx received since the plug-in opened (or since the log was cleared).
+    int getLogCount() const;
+    bool saveLog (juce::File& written);
+    void clearLog();
+
+    juce::String takeStatus();   // message thread: the latest event worth showing
+    std::atomic<bool> midiInActivity { false }, midiOutActivity { false };
+
+    // For tests.
+    void stopSenderThreadForTest() { juce::HighResolutionTimer::stopTimer(); }
+    void runSenderTick (double nowMs) { senderTick (nowMs); }
+    void setMidiOutputForTest (std::function<void (const juce::MidiMessage&)> sink);
+    void receiveForTest (const juce::MidiMessage& m) { handleIncomingMidiMessage (nullptr, m); }
+    void applyIncomingForTest() { timerCallback(); }
+
+private:
+    void timerCallback() override;
+    void hiResTimerCallback() override { senderTick (juce::Time::getMillisecondCounterHiRes()); }
+    void senderTick (double nowMs);
+    void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage&) override;
+    void send (const juce::MidiMessage&);
+    void queue (const s400::sysex::Bytes&, bool coalesce = true);
+    void handle (const s400::sysex::Parsed&, const juce::MemoryBlock& raw);
+    void status (const juce::String&);
+    static bool isHostedByValidator();
+    void openPortsFromSettings();
+    void rememberSettings();
+    void finishBackupIfComplete (bool timedOut);
+
+    std::vector<ModuleState> modules;
+    bool programKnown = false, layoutConfirmed = false;
+    int programBank = -1, programNumber = -1;
+    juce::String programName;
+    std::array<int, 4> inputLevels { 0, 0, 0, 0 };
+
+    enum class Get { idle, config, values };
+    Get get = Get::idle;
+    double getStartedMs = 0.0, regetAtMs = 0.0;
+
+    struct Backup { bool active = false; double startedMs = 0.0; juce::MemoryBlock bulk, utilities, levels; };
+    Backup backup;
+
+    juce::CriticalSection queueLock;
+    std::deque<s400::sysex::Bytes> outQueue;
+    double nextSendMs = 0.0;
+    static constexpr double gapMs = 20.0;
+
+    juce::CriticalSection inLock;
+    std::vector<juce::MemoryBlock> incoming;
+    std::vector<juce::MemoryBlock> log;
+
+    juce::StringArray statusQueue;
+    std::atomic<int> sysexChannel { 1 };
+
+    juce::SpinLock portLock;
+    std::unique_ptr<juce::MidiOutput> midiOut;
+    std::unique_ptr<juce::MidiInput> midiIn;
+    juce::String outPortId, outPortName, inPortId, inPortName;
+    std::function<void (const juce::MidiMessage&)> testSink;
+
+    juce::ApplicationProperties appProperties;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Studio400Processor)
+};

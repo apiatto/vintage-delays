@@ -37,6 +37,7 @@ add_subdirectory(plugins/basstation)
 add_subdirectory(plugins/filterfactory)
 add_subdirectory(plugins/fb01)
 add_subdirectory(plugins/mks70)
+add_subdirectory(plugins/studio400)
 
 # Further plugins go in plugins/<name> and are added here.
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/plugins/dl4/CMakeLists.txt)
