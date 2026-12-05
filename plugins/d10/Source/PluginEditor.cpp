@@ -525,6 +525,9 @@ void D10Editor::refreshLibrary()
     const auto& user = proc.getUserTones();
     for (const auto& u : user)
         signature << (u.known ? juce::String (d10::toneName (u.tone)) : "-");
+    const auto& patches = proc.getUserPatches();
+    for (const auto& u : patches)
+        signature << (u.known ? juce::String (d10::patchName (u.patch)) : "-");
     juce::Array<juce::File> files;
     proc.getDataFolder().getChildFile ("Tones").findChildFiles (files, juce::File::findFiles, false, "*.syx");
     files.sort();
@@ -560,6 +563,16 @@ void D10Editor::refreshLibrary()
         libraryModel.slots.push_back (-1);
         libraryModel.files.add ({});
     }
+    bool anyPatch = false;
+    for (int n = 0; n < 128; ++n)
+        if (patches[(size_t) n].known)
+        {
+            if (! anyPatch) { libraryModel.rows.add ("#PATCHES (LAST BACKUP, PERFORMANCE)"); libraryModel.slots.push_back (-1); libraryModel.files.add ({}); }
+            anyPatch = true;
+            libraryModel.rows.add (juce::String (d10::memoryRef (n)) + " " + juce::String (d10::patchName (patches[(size_t) n].patch)));
+            libraryModel.slots.push_back (1000 + n);
+            libraryModel.files.add ({});
+        }
     libraryModel.rows.add ("#FILES (Documents/D-10 Editor/Tones)");
     libraryModel.slots.push_back (-1);
     libraryModel.files.add ({});
@@ -631,6 +644,8 @@ void D10Editor::LibraryModel::listBoxItemDoubleClicked (int row, const juce::Mou
         folder.createDirectory();
         folder.startAsProcess();
     }
+    else if (slots[(size_t) row] >= 1000)
+        owner->proc.selectPatch (slots[(size_t) row] - 1000);
     else if (slots[(size_t) row] >= 0)
         owner->proc.loadUserTone (slots[(size_t) row]);
     else if (files[row].existsAsFile())
@@ -1026,7 +1041,8 @@ void D10Editor::paintFront (juce::Graphics& g, juce::Rectangle<int> area)
     g.drawText (line1, lcdArea.reduced (16, 8).removeFromTop (26), juce::Justification::centredLeft, false);
     g.drawText (line2, lcdArea.reduced (16, 8).removeFromBottom (26), juce::Justification::centredLeft, false);
 
-    // Panel buttons (decoration) under the LCD
+    // Panel buttons under the LCD: PERFORM and MULTI choose the mode, the others are decoration.
+    frontKeys.clear();
     auto keys = juce::Rectangle<float> (lcdArea.getX(), lcdArea.getBottom() + 14, 380, 22);
     const char* names[] = { "PERFORM", "MULTI", "EDIT", "TUNE/FUNC", "MIDI", "COMPARE", "WRITE" };
     const float kw = (keys.getWidth() - 6 * 6) / 7.0f;
@@ -1042,6 +1058,8 @@ void D10Editor::paintFront (juce::Graphics& g, juce::Rectangle<int> area)
         g.setColour (light || i == 6 ? juce::Colour (0xff1b1b1b) : juce::Colour (0xffeeeeee));
         g.setFont (juce::FontOptions (8.5f, juce::Font::bold));
         g.drawText (names[i], k, juce::Justification::centred, false);
+        if (i < 2)
+            frontKeys.push_back ({ k, i == 0 ? "perform" : "multi" });
         if (light)
         {
             const bool on = (i == 0) == perf;
@@ -1059,6 +1077,12 @@ void D10Editor::paintFront (juce::Graphics& g, juce::Rectangle<int> area)
     g.setFont (juce::FontOptions (8.0f, juce::Font::bold));
     g.drawText ("BANK", bank.reduced (8, 4).removeFromTop (10), juce::Justification::centredLeft, false);
     g.drawText ("NUMBER", bank.reduced (8, 4).removeFromTop (10), juce::Justification::centredRight, false);
+    {
+        const auto sel = "PATCH " + juce::String (patchGroup == 0 ? "A" : "B") + juce::String (patchBank)
+                         + (patchNumber > 0 ? juce::String (patchNumber) : juce::String ("-"));
+        g.setColour (text);
+        g.drawText (sel, bank.reduced (8, 4).removeFromTop (10), juce::Justification::centred, false);
+    }
     auto grid = bank.reduced (8, 20);
     const float bw = (grid.getWidth() - 7 * 6) / 8.0f, bh = 20.0f;
     for (int row = 0; row < 2; ++row)
@@ -1070,7 +1094,13 @@ void D10Editor::paintFront (juce::Graphics& g, juce::Rectangle<int> area)
             g.setColour (juce::Colour (0xffdcdcd6));
             g.fillRoundedRectangle (k, 2.0f);
             g.setColour (juce::Colour (0xff1b1b1b));
-            g.drawText (juce::String ((c % 4) + 1 + row * 4), k, juce::Justification::centred, false);
+            const int value = (c % 4) + 1 + row * 4;
+            g.drawText (juce::String (value), k, juce::Justification::centred, false);
+            const bool isBank = c < 4;
+            frontKeys.push_back ({ k, (isBank ? "bank" : "number") + juce::String (value) });
+            const bool on = isBank ? value == patchBank : value == patchNumber;
+            g.setColour (on ? red : juce::Colour (0xff3a1210).withAlpha (0.0f));
+            g.fillEllipse (k.getRight() - 8, k.getY() + 3, 5, 5);
         }
     const char* lower[] = { "A / B", "INT / CARD", "UPPER", "LOWER" };
     for (int i = 0; i < 4; ++i)
@@ -1082,6 +1112,13 @@ void D10Editor::paintFront (juce::Graphics& g, juce::Rectangle<int> area)
         g.fillRoundedRectangle (k, 2.0f);
         g.setColour (juce::Colour (0xffeeeeee));
         g.drawText (lower[i], k, juce::Justification::centred, false);
+        if (i != 1)
+            frontKeys.push_back ({ k, i == 0 ? "ab" : (i == 2 ? "upper" : "lower") });
+        if (i == 0)
+        {
+            g.setColour (red);
+            g.drawText (patchGroup == 0 ? "A" : "B", k.withTrimmedLeft (k.getWidth() - 16), juce::Justification::centred, false);
+        }
         if (perf && i >= 2)
         {
             g.setColour ((i - 2) == proc.getPart() ? red : juce::Colour (0xff3a1210));
@@ -1116,6 +1153,29 @@ void D10Editor::paintFront (juce::Graphics& g, juce::Rectangle<int> area)
     g.drawRect (lfo, 1.2f);
     g.drawText ("LFO", lfo, juce::Justification::centred, false);
     g.drawLine (lfo.getCentreX(), lfo.getBottom(), lfo.getCentreX(), d.getY() + 30, 1.2f);
+}
+
+void D10Editor::mouseDown (const juce::MouseEvent& e)
+{
+    const auto pos = e.position;
+    for (const auto& [area, id] : frontKeys)
+    {
+        if (! area.contains (pos))
+            continue;
+        if (id == "perform") proc.setMode (D10Processor::performance);
+        else if (id == "multi") proc.setMode (D10Processor::multi);
+        else if (id == "upper") proc.setPart (0);
+        else if (id == "lower") proc.setPart (1);
+        else if (id == "ab") patchGroup = 1 - patchGroup;
+        else if (id.startsWith ("bank")) { patchBank = id.getTrailingIntValue(); patchNumber = 0; }
+        else if (id.startsWith ("number"))
+        {
+            patchNumber = id.getTrailingIntValue();
+            proc.selectPatch (patchGroup * 64 + (patchBank - 1) * 8 + (patchNumber - 1));
+        }
+        repaint (0, 0, getWidth(), 178);
+        return;
+    }
 }
 
 void D10Editor::paint (juce::Graphics& g)

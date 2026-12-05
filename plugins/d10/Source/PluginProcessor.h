@@ -100,6 +100,11 @@ public:
     struct UserTone { bool known = false; d10::Tone tone {}; };
     const std::array<UserTone, 64>& getUserTones() const { return userTones; }
     void loadUserTone (int slot);
+    // Patches A11-B88 from the last backup; selectPatch sends one to the patch temporary area (the unit
+    // loads its tones; nothing is written to memory) and reads the sound back.
+    struct UserPatch { bool known = false; d10::Patch patch {}; };
+    const std::array<UserPatch, 128>& getUserPatches() const { return userPatches; }
+    void selectPatch (int number);
     // A tone from anywhere (a bank file, the library): into the part in edit, sent if the sound is known.
     void loadTone (const d10::Tone&, const juce::String& label);
     // The tones of a .syx bank: tone memory i01-i64 (D-10/D-20/D-110 dumps, MT-32 timbre banks) or the
@@ -185,6 +190,8 @@ private:
         std::vector<d10::sysex::Bytes> requests, messages;
     } backup;
     std::array<UserTone, 64> userTones {};
+    std::array<UserPatch, 128> userPatches {};
+    void readUserBanks (const std::vector<d10::sysex::Bytes>&);
 
     juce::CriticalSection queueLock;
     std::deque<d10::sysex::Bytes> outQueue;

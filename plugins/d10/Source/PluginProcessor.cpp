@@ -111,8 +111,7 @@ D10Processor::D10Processor()
         if (backups.getLast().getChildFile ("D-10 backup.syx").loadFileAsData (mb))
         {
             const auto messages = sx::split (static_cast<const uint8_t*> (mb.getData()), mb.getSize());
-            for (int s = 0; s < 64; ++s)
-                userTones[(size_t) s].known = sx::collectBlock (messages, sx::toneMemorySlot (s), userTones[(size_t) s].tone.data(), d10::toneBytes);
+            readUserBanks (messages);
         }
     }
 
@@ -637,13 +636,52 @@ void D10Processor::finishBackup()
     for (const auto& m : backup.messages)
         all.append (m.data(), m.size());
     folder.getChildFile ("D-10 backup.syx").replaceWithData (all.getData(), all.getSize());
+    readUserBanks (backup.messages);
     int tones = 0;
-    for (int s = 0; s < 64; ++s)
-        if ((userTones[(size_t) s].known = sx::collectBlock (backup.messages, sx::toneMemorySlot (s),
-                                                             userTones[(size_t) s].tone.data(), d10::toneBytes)))
-            ++tones;
+    for (const auto& u : userTones)
+        tones += u.known ? 1 : 0;
     status ("Backup saved: " + folder.getFileName() + " (" + juce::String ((int) all.getSize()) + " bytes, "
             + juce::String (tones) + " of 64 tones)");
+}
+
+void D10Processor::readUserBanks (const std::vector<sx::Bytes>& messages)
+{
+    for (int s = 0; s < 64; ++s)
+        userTones[(size_t) s].known = sx::collectBlock (messages, sx::toneMemorySlot (s), userTones[(size_t) s].tone.data(), d10::toneBytes);
+    for (int n = 0; n < 128; ++n)
+        userPatches[(size_t) n].known = sx::collectBlock (messages, sx::patchMemory + n * d10::patchBytes,
+                                                          userPatches[(size_t) n].patch.data(), d10::patchBytes);
+}
+
+void D10Processor::selectPatch (int number)
+{
+    if (number < 0 || number > 127)
+        return;
+    if (! userPatches[(size_t) number].known)
+    {
+        status ("Patch " + juce::String (d10::memoryRef (number)) + ": press BACKUP once, so the editor knows the patches");
+        return;
+    }
+    if (modeCached.load() != performance)
+    {
+        status ("Patches play in Performance mode: switch the editor (and the D-10) to PERFORMANCE");
+        return;
+    }
+    if (! isOutputOpen())
+    {
+        status ("No MIDI output: choose the port to the D-10");
+        return;
+    }
+    patch = userPatches[(size_t) number].patch;
+    patchKnown = true;
+    storeImages();
+    for (auto& m : sx::dataSetChunks (device(), sx::patchTemp, patch.data(), patch.size()))
+        queue (m);
+    soundKnown = false;          // the unit loads the patch's tones: read the part in edit again
+    regetAtMs = now() + 500.0;
+    status ("Patch " + juce::String (d10::memoryRef (number)) + " " + juce::String (d10::patchName (patch)).trim()
+            + " sent to the patch temporary area (not written)");
+    sendChangeMessage();
 }
 
 void D10Processor::loadUserTone (int slot)

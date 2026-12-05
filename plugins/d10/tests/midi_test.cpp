@@ -240,6 +240,18 @@ int main()
         for (const auto& u : proc.getUserTones())
             known += u.known ? 1 : 0;
         CHECK (known == 64);
+        CHECK (proc.getUserPatches()[127].known);
+
+        // A patch from the list goes to the patch temporary area, then the part in edit is read again.
+        sent.clear();
+        proc.selectPatch (67);
+        drain();
+        CHECK (! sent.empty() && sx::parse (sent[0]).address == sx::patchTemp && sx::parse (sent[0]).data.size() == 38);
+        sent.clear();
+        proc.setNowForTest (t += 600.0);
+        proc.applyIncomingForTest();
+        drain();
+        CHECK (! sent.empty() && sent[0] == sx::request (0x10, sx::toneTemp (0), 246));
     }
 
     // A bank from the net: tones in tone memory, as .syx and as a standard MIDI file.

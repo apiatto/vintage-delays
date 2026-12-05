@@ -53,6 +53,7 @@ public:
 
     void paint (juce::Graphics&) override;
     void paintOverChildren (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
     void resized() override;
 
 private:
@@ -115,7 +116,10 @@ private:
     juce::OwnedArray<PgSlider> faders;   // one per entry of the fader table, same order
     juce::TextButton lowerButton, upperButton, muteButton, requestButton, manualButton;
     std::array<juce::TextButton, 4> partialSelect;
-    int lastSpot = -1;                   // fader touched last, shown on the LCD
+    int lastSpot = -1;
+    // Front panel keys that work: PERFORM/MULTI, A/B, BANK, NUMBER, UPPER/LOWER.
+    std::vector<std::pair<juce::Rectangle<float>, juce::String>> frontKeys;
+    int patchGroup = 0, patchBank = 1, patchNumber = 0;                   // fader touched last, shown on the LCD
     juce::Rectangle<int> pgArea, pgBand, pgLcd;
     int pgColW = 48, pgRowH = 200;
 
