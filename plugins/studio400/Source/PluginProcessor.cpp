@@ -413,7 +413,9 @@ void Studio400Processor::selectProgram (int bank, int number)
     loadPending = true;
     queue (sx::selectProgram (sysexChannel, bank, number), false);
     queue (sx::requestProgram (sysexChannel, bank, number), false);
-    regetAtMs = juce::Time::getMillisecondCounterHiRes() + 300.0;
+    // The unit shows "Loading..." for a moment after a program change and ignores requests (seen 5/12): ask later.
+    loadTries = 0;
+    regetAtMs = juce::Time::getMillisecondCounterHiRes() + 1000.0;
     sendChangeMessage();
 }
 
@@ -528,9 +530,20 @@ void Studio400Processor::timerCallback()
     if (regetAtMs > 0.0 && now >= regetAtMs)
     {
         regetAtMs = 0.0;
+        // The name asked right after the program change is often lost while the unit loads: ask again.
+        if (loadPending && programBank >= 0 && programNumber >= 0 && programName.trim().isEmpty())
+            queue (sx::requestProgram (sysexChannel, programBank, programNumber), false);
         requestGet();
     }
-    if (get != Get::idle && now - getStartedMs > replyTimeoutMs)
+    if (get != Get::idle && now - getStartedMs > replyTimeoutMs && loadPending && ! import.active && loadTries < 2)
+    {
+        ++loadTries;   // after LOAD (or a preset recall) the unit may still be loading: ask again
+        get = Get::idle;
+        regetAtMs = now + 500.0;
+    }
+    else if (get != Get::idle && now - getStartedMs > replyTimeoutMs && import.active)
+        get = Get::idle;   // IMPORT has its own retries
+    else if (get != Get::idle && now - getStartedMs > replyTimeoutMs)
     {
         status (get == Get::config ? "No answer to GET: check the MIDI IN port, SysEx DevChnl and MIDI Merge OFF"
                                    : "Module list received, but no values (24h)");
@@ -541,6 +554,8 @@ void Studio400Processor::timerCallback()
     if (import.active && import.tries < 3 && now - import.stepStartedMs > 2500.0 * (import.tries + 1))
     {
         ++import.tries;   // no values yet: ask again
+        if (programName.trim().isEmpty())
+            queue (sx::requestProgram (sysexChannel, programBank, programNumber), false);
         requestGet();
     }
     if (import.active && now - import.stepStartedMs > 10000.0)
@@ -593,7 +608,7 @@ void Studio400Processor::handle (const sx::Parsed& p, const juce::MemoryBlock& r
             if (! p.layoutOk)
                 status ("Module list (26h) does not match the documented layout: " + hex (raw));
             // During IMPORT the module list can come late (the unit is still loading): ask for the values anyway.
-            if (get == Get::config || import.active)
+            if (get == Get::config || import.active || loadPending)
             {
                 get = Get::values;
                 getStartedMs = juce::Time::getMillisecondCounterHiRes();
@@ -911,8 +926,10 @@ void Studio400Processor::startImport (int from, int to, int bank)
     // Changing program loses the edits in the unit's edit buffer: keep them here and put them back at the end.
     if (! modules.empty())
     {
+        auto base = suggestedPresetName();
+        if (base.contains (" - before import")) base = base.upToFirstOccurrenceOf (" - before import", false, false);
         const auto f = getProgramsFolder().getChildFile ("Before import")
-                           .getChildFile (juce::File::createLegalFileName (suggestedPresetName() + " - before import "
+                           .getChildFile (juce::File::createLegalFileName (base + " - before import "
                                                                               + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M")) + ".syx");
         if (saveProgramFile (f)) import.restoreFile = f;
     }
@@ -924,9 +941,7 @@ void Studio400Processor::importStep (int number)
     import.current = number;
     import.tries = 0;
     import.stepStartedMs = juce::Time::getMillisecondCounterHiRes();
-    selectProgram (import.bank, number);
-    // The unit shows "Loading..." for a moment after a program change and may not answer yet: ask later.
-    regetAtMs = import.stepStartedMs + 1000.0;
+    selectProgram (import.bank, number);   // asks for the values 1 s later
     status ("Import: " + juce::String (import.bank == 1 ? "Factory " : "User ") + juce::String (number + 1) + " (" + juce::String (import.done + 1) + " of " + juce::String (getImportTotal()) + ")");
 }
 

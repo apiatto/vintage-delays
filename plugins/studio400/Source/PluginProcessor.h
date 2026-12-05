@@ -197,6 +197,7 @@ private:
     juce::CriticalSection inLock;
     std::vector<juce::MemoryBlock> incoming;
     std::atomic<int> pendingProgramChange { -1 };   // a Program Change from the unit (panel change), 0-127
+    int loadTries = 0;                               // GET retries after LOAD
     bool loadPending = false;                        // the program number is known: LOAD or Program Change
     std::vector<juce::MemoryBlock> log;
 
