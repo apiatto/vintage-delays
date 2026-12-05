@@ -774,7 +774,7 @@ void Studio400Editor::paintHeader (juce::Graphics& g)
     g.drawText ("Quad 400", 22, 16, 140, 30, juce::Justification::left);
     g.setColour (dim);
     g.setFont (juce::FontOptions (10.0f));
-    g.drawText ("STUDIO 400 EDITOR", 24, 46, 140, 14, juce::Justification::left);
+    g.drawText ("STUDIO 400 EDITOR  v1.0", 24, 46, 150, 14, juce::Justification::left);
 
     // LCD strip
     const auto r = juce::Rectangle<float> (176.0f, 10.0f, (float) getWidth() - 176.0f - 222.0f, (float) headerH - 22.0f);

@@ -7,6 +7,7 @@ if(NOT APPLE)
 endif()
 
 juce_add_plugin(Studio400Editor
+    VERSION 1.0.0
     COMPANY_NAME "Slopebox Audio"
     BUNDLE_ID "audio.slopebox.studio400editor"
     PLUGIN_MANUFACTURER_CODE Slpb
