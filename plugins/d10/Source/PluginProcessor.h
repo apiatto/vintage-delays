@@ -100,6 +100,12 @@ public:
     struct UserTone { bool known = false; d10::Tone tone {}; };
     const std::array<UserTone, 64>& getUserTones() const { return userTones; }
     void loadUserTone (int slot);
+    // A tone from anywhere (a bank file, the library): into the part in edit, sent if the sound is known.
+    void loadTone (const d10::Tone&, const juce::String& label);
+    // The tones of a .syx bank: tone memory i01-i64 (D-10/D-20/D-110 dumps, MT-32 timbre banks) or the
+    // tone temporary areas (single tones). Empty if the file holds no complete tone.
+    struct BankTone { juce::String ref; d10::Tone tone {}; };
+    static std::vector<BankTone> readBank (const juce::File&);
 
     juce::String takeStatus();
     std::atomic<bool> midiInActivity { false }, midiOutActivity { false };

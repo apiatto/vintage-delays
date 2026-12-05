@@ -101,6 +101,8 @@ private:
         juce::StringArray rows;
         std::vector<int> slots;            // user tone slot, or -1
         juce::Array<juce::File> files;     // for file rows
+        std::vector<int> bank;             // index into bankTones, or -1
+        std::vector<D10Processor::BankTone> bankTones;
         int getNumRows() override { return rows.size(); }
         void paintListBoxItem (int row, juce::Graphics&, int w, int h, bool selected) override;
         void listBoxItemDoubleClicked (int row, const juce::MouseEvent&) override;

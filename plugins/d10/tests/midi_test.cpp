@@ -242,6 +242,37 @@ int main()
         CHECK (known == 64);
     }
 
+    // A bank from the net: tones in tone memory, as .syx and as a standard MIDI file.
+    {
+        juce::MemoryBlock syx;
+        for (int s : { 0, 5, 63 })
+        {
+            auto tone = unitTone;
+            d10::setToneName (tone, ("Bank " + juce::String (s)).toRawUTF8());
+            for (auto& m : sx::dataSetChunks (0x10, sx::toneMemorySlot (s), tone.data(), tone.size()))
+                syx.append (m.data(), m.size());
+        }
+        const auto f = tempFolder.getChildFile ("bank.syx");
+        f.replaceWithData (syx.getData(), syx.getSize());
+        const auto tones = D10Processor::readBank (f);
+        CHECK (tones.size() == 3 && tones[1].ref == "i06" && juce::String (d10::toneName (tones[2].tone)).trim() == "Bank 63");
+
+        juce::MidiMessageSequence seq;
+        const auto msgs = sx::split (static_cast<const uint8_t*> (syx.getData()), syx.getSize());
+        double when = 0;
+        for (const auto& m : msgs)
+            seq.addEvent (juce::MidiMessage (m.data(), (int) m.size(), when += 10));
+        juce::MidiFile mf;
+        mf.setTicksPerQuarterNote (96);
+        mf.addTrack (seq);
+        const auto mid = tempFolder.getChildFile ("bank.mid");
+        {
+            juce::FileOutputStream out (mid);
+            mf.writeTo (out);
+        }
+        CHECK (D10Processor::readBank (mid).size() == 3);
+    }
+
     // Another part: nothing goes out until it is read.
     proc.setMode (D10Processor::multi);
     sent.clear();

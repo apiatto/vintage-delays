@@ -530,12 +530,20 @@ void D10Editor::refreshLibrary()
     files.sort();
     for (const auto& f : files)
         signature << f.getFileName();
+    const auto banksFolder = proc.getDataFolder().getChildFile ("Banks");
+    juce::Array<juce::File> banks;
+    banksFolder.findChildFiles (banks, juce::File::findFiles, true, "*.syx;*.SYX;*.mid");
+    banks.sort();
+    for (const auto& f : banks)
+        signature << f.getFullPathName() << f.getLastModificationTime().toMilliseconds();
     if (signature == lastLibrarySignature)
         return;
     lastLibrarySignature = signature;
     libraryModel.rows.clear();
     libraryModel.slots.clear();
     libraryModel.files.clear();
+    libraryModel.bank.clear();
+    libraryModel.bankTones.clear();
     bool anyUser = false;
     for (int s = 0; s < 64; ++s)
         if (user[(size_t) s].known)
@@ -561,6 +569,27 @@ void D10Editor::refreshLibrary()
         libraryModel.slots.push_back (-1);
         libraryModel.files.add (f);
     }
+    // Banks from the net (D-10 / D-20 / D-110 dumps, MT-32 timbre banks): every tone, to audition.
+    libraryModel.rows.add (banks.isEmpty() ? "#BANKS: put .syx banks in Documents/D-10 Editor/Banks" : "#BANKS (Documents/D-10 Editor/Banks)");
+    libraryModel.slots.push_back (-1);
+    libraryModel.files.add ({});
+    for (const auto& f : banks)
+    {
+        const auto tones = D10Processor::readBank (f);
+        libraryModel.rows.add ("#" + f.getFileNameWithoutExtension().toUpperCase() + "  (" + juce::String ((int) tones.size()) + " tones)");
+        libraryModel.slots.push_back (-1);
+        libraryModel.files.add ({});
+        for (const auto& t : tones)
+        {
+            libraryModel.rows.add (t.ref + " " + juce::String (d10::toneName (t.tone)));
+            libraryModel.slots.push_back (-1);
+            libraryModel.files.add ({});
+            libraryModel.bank.resize ((size_t) libraryModel.rows.size() - 1, -1);
+            libraryModel.bank.push_back ((int) libraryModel.bankTones.size());
+            libraryModel.bankTones.push_back (t);
+        }
+    }
+    libraryModel.bank.resize ((size_t) libraryModel.rows.size(), -1);
     library.updateContent();
     library.repaint();
 }
@@ -591,7 +620,18 @@ void D10Editor::LibraryModel::listBoxItemDoubleClicked (int row, const juce::Mou
 {
     if (row < 0 || row >= rows.size() || owner == nullptr)
         return;
-    if (slots[(size_t) row] >= 0)
+    if ((size_t) row < bank.size() && bank[(size_t) row] >= 0)
+    {
+        const auto& b = bankTones[(size_t) bank[(size_t) row]];
+        owner->proc.loadTone (b.tone, "bank tone " + b.ref);
+    }
+    else if (rows[row].startsWith ("#BANKS"))
+    {
+        const auto folder = owner->proc.getDataFolder().getChildFile ("Banks");
+        folder.createDirectory();
+        folder.startAsProcess();
+    }
+    else if (slots[(size_t) row] >= 0)
         owner->proc.loadUserTone (slots[(size_t) row]);
     else if (files[row].existsAsFile())
         owner->proc.loadSyx (files[row]);

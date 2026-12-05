@@ -650,11 +650,60 @@ void D10Processor::loadUserTone (int slot)
 {
     if (slot < 0 || slot > 63 || ! userTones[(size_t) slot].known)
         return;
-    applyTone (userTones[(size_t) slot].tone);
+    loadTone (userTones[(size_t) slot].tone, slotLabel (slot));
+}
+
+void D10Processor::loadTone (const d10::Tone& tone, const juce::String& label)
+{
+    applyTone (tone);
     if (isOutputOpen() && soundKnown.load())
-        queueTone (userTones[(size_t) slot].tone);
-    status ("Loaded " + slotLabel (slot) + " " + juce::String (d10::toneName (userTones[(size_t) slot].tone)).trim()
-            + (soundKnown.load() ? " and sent" : ": SEND TO UNIT to hear it"));
+        queueTone (tone);
+    status ("Loaded " + label + " " + juce::String (d10::toneName (tone)).trim()
+            + (soundKnown.load() ? " and sent (not written)" : ": SEND TO UNIT to hear it"));
+}
+
+std::vector<D10Processor::BankTone> D10Processor::readBank (const juce::File& f)
+{
+    std::vector<BankTone> out;
+    juce::MemoryBlock mb;
+    if (! f.loadFileAsData (mb))
+        return out;
+    std::vector<sx::Bytes> messages;
+    if (mb.getSize() > 4 && std::memcmp (mb.getData(), "MThd", 4) == 0)
+    {
+        // Standard MIDI file (many banks on the net are .mid): its SysEx events.
+        juce::MemoryInputStream in (mb, false);
+        juce::MidiFile mf;
+        if (mf.readFrom (in))
+            for (int tr = 0; tr < mf.getNumTracks(); ++tr)
+                for (const auto* e : *mf.getTrack (tr))
+                    if (e->message.isSysEx())
+                    {
+                        const auto* d = e->message.getRawData();
+                        messages.emplace_back (d, d + e->message.getRawDataSize());
+                    }
+    }
+    else
+        messages = sx::split (static_cast<const uint8_t*> (mb.getData()), mb.getSize());
+    for (int s = 0; s < 64; ++s)
+    {
+        BankTone b;
+        if (sx::collectBlock (messages, sx::toneMemorySlot (s), b.tone.data(), d10::toneBytes))
+        {
+            b.ref = d10::toneRef (2, s);
+            out.push_back (b);
+        }
+    }
+    for (int part = 0; part < 8; ++part)
+    {
+        BankTone b;
+        if (sx::collectBlock (messages, sx::toneTemp (part), b.tone.data(), d10::toneBytes))
+        {
+            b.ref = "T" + juce::String (part + 1);
+            out.push_back (b);
+        }
+    }
+    return out;
 }
 
 bool D10Processor::loadSyx (const juce::File& f)
