@@ -409,6 +409,7 @@ void Studio400Processor::selectProgram (int bank, int number)
     programBank = bank;
     programNumber = number;
     programName.clear();
+    loadPending = true;
     queue (sx::selectProgram (sysexChannel, bank, number), false);
     queue (sx::requestProgram (sysexChannel, bank, number), false);
     regetAtMs = juce::Time::getMillisecondCounterHiRes() + 300.0;
@@ -476,6 +477,14 @@ void Studio400Processor::finishBackupIfComplete (bool timedOut)
 
 void Studio400Processor::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& m)
 {
+    if (m.isProgramChange())
+    {
+        // The unit sends a Program Change when a program is picked on its panel (if its MIDI out does):
+        // follow it so the editor shows the right program.
+        pendingProgramChange = m.getProgramChangeNumber();
+        midiInActivity = true;
+        return;
+    }
     if (! m.isSysEx())
         return;
     midiInActivity = true;
@@ -494,6 +503,22 @@ void Studio400Processor::timerCallback()
     }
     for (const auto& raw : batch)
         handle (sx::parse (static_cast<const uint8_t*> (raw.getData()), raw.getSize()), raw);
+
+    const int pc = pendingProgramChange.exchange (-1);
+    if (pc >= 0)
+    {
+        // Identity Program Map read from the unit on 5/12: 0-99 = User 1-100, 100-127 = Factory 1-28.
+        programBank = pc < 100 ? 0 : 1;
+        programNumber = pc < 100 ? pc : pc - 100;
+        programName.clear();
+        loadPending = true;
+        if (isOutputOpen())
+        {
+            queue (sx::requestProgram (sysexChannel, programBank, programNumber), false);
+            regetAtMs = juce::Time::getMillisecondCounterHiRes() + 300.0;
+        }
+        sendChangeMessage();
+    }
 
     applyAutomation();
 
@@ -540,8 +565,17 @@ void Studio400Processor::handle (const sx::Parsed& p, const juce::MemoryBlock& r
                 next.push_back (std::move (s));
             }
             modules = std::move (next);
-            unitLayout.clear();
-            for (const auto& m : p.modules) unitLayout.emplace_back (m.classId, m.effectId);
+            std::vector<std::pair<int, int>> layout;
+            for (const auto& m : p.modules) layout.emplace_back (m.classId, m.effectId);
+            // Different effects without a LOAD or Program Change: the program was changed on the unit's panel,
+            // and its number is not in the reply.
+            if (! loadPending && ! unitLayout.empty() && layout != unitLayout)
+            {
+                programBank = -1;
+                programNumber = -1;
+                programName.clear();
+            }
+            unitLayout = std::move (layout);
             programKnown = true;
             if (! p.layoutOk)
                 status ("Module list (26h) does not match the documented layout: " + hex (raw));
@@ -569,7 +603,8 @@ void Studio400Processor::handle (const sx::Parsed& p, const juce::MemoryBlock& r
             }
             else if (p.requested < (int) modules.size() && ! p.modules.empty())
                 modules[(size_t) p.requested].values = p.modules[0].values;
-            if (get == Get::values)
+            loadPending = false;
+            if (get == Get::values || p.requested == 0x7f)
             {
                 get = Get::idle;
                 int count = 0;

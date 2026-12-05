@@ -2,43 +2,42 @@
 
 #include "PluginProcessor.h"
 
-// Panel: a 1U-style faceplate with a green LCD (program, the page of four values the unit itself would
-// show, page dots) and the unit's buttons and wheel, then the program selector on the left and, on the
-// right, a tab per module with every parameter of the module grouped by page.
-//
-// Values are shown raw (0-255) until the coding of each kind of parameter is confirmed on the unit:
-// the SysEx document lists the parameters but not how their values are encoded.
+// Panel (v0.5, "clear layout" chosen by Ale on 5/12/2026):
+//   top      a compact header: program number and name, the last value touched, input levels, BYPASS/COMPARE
+//   left     MIDI ports, program selection, unit and Mac actions, the eight Logic automation slots
+//   right    one tab per module; the module header holds On/Off and the preset; the parameters are grouped by
+//            function (Mix, Delay, Reverb, Tone, Levels & Pan...) instead of by the unit's display pages.
 class Studio400LookAndFeel : public juce::LookAndFeel_V4
 {
 public:
     Studio400LookAndFeel();
     void drawRotarySlider (juce::Graphics&, int x, int y, int w, int h, float pos, float start, float end, juce::Slider&) override;
     void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&, bool over, bool down) override;
-    juce::Font getTextButtonFont (juce::TextButton&, int height) override { return juce::FontOptions (juce::jmin (13.0f, height * 0.5f)); }
+    juce::Font getTextButtonFont (juce::TextButton&, int height) override { return juce::FontOptions (juce::jmin (14.0f, height * 0.5f)); }
 };
 
 namespace s400ui
 {
-inline const juce::Colour lcd { 0xff8fcb9a }, lcdInk { 0xff10301a }, green { 0xff7fc08b }, panel { 0xff151517 },
-                          face { 0xff1c1c1f }, card { 0xff1b1b1e }, text { 0xffdddddd }, dim { 0xff7a7a7a }, amber { 0xfff0b36a };
+inline const juce::Colour lcd { 0xff8fcb9a }, lcdInk { 0xff10301a }, green { 0xff8fd69b }, panel { 0xff151517 },
+                          face { 0xff1c1c1f }, card { 0xff202024 }, text { 0xffeeeeee }, label { 0xffc8c8c8 }, dim { 0xff8a8a8a },
+                          amber { 0xfff0b36a };
 }
 
-// One parameter: a knob with its name and value; a click on the name selects it for the wheel.
+// One parameter: a knob with its name and value. Right-click assigns it to an automation slot.
 class ParamKnob : public juce::Component
 {
 public:
+    static constexpr int cellW = 96, cellH = 108;
     ParamKnob();
-    void set (const juce::String& name, int value, bool selected, s400::ValueKind kind = s400::ValueKind::raw, int maxValue = 0, int autoSlot = -1);
+    void set (const juce::String& name, int value, s400::ValueKind kind = s400::ValueKind::raw, int maxValue = 0, int autoSlot = -1);
     void resized() override;
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
     std::function<void (int)> onChange;
-    std::function<void()> onSelect;
     std::function<void()> onAssignMenu;   // right-click: assign to an automation slot
     juce::Slider knob;
 private:
     juce::String name;
-    bool selected = false;
     s400::ValueKind kind = s400::ValueKind::raw;
     int autoSlot = -1;
 };
@@ -48,7 +47,7 @@ class Studio400Editor : public juce::AudioProcessorEditor,
                         private juce::Timer
 {
 public:
-    static constexpr int designWidth = 1180, designHeight = 700;
+    static constexpr int designWidth = 1180, designHeight = 720;
 
     explicit Studio400Editor (Studio400Processor&);
     ~Studio400Editor() override;
@@ -57,9 +56,8 @@ public:
     void resized() override;
 
 private:
-    struct Param { int number = 0, page = 1; juce::String name; };
+    struct Param { int number = 0; juce::String name; s400::Group group = s400::Group::other; };
     std::vector<Param> paramsOf (int module) const;
-    int pagesOf (int module) const;
     juce::String paramName (int module, int number) const;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void timerCallback() override;
@@ -67,41 +65,45 @@ private:
     void refreshValues();
     void refreshPorts();
     void selectModule (int);
-    void nudgeSelected (int delta);
-    void paintLcd (juce::Graphics&, juce::Rectangle<float>);
+    void showAssignMenu (int module, int number);
+    void paintHeader (juce::Graphics&);
     void layoutModuleTabs();
+    juce::String routingText() const;
 
     Studio400Processor& proc;
     Studio400LookAndFeel lnf;
 
-    // faceplate
-    juce::TextButton programKey { "PROGRAM" }, fxEditKey { "FX EDIT" }, prevKey { "PREV PAGE" }, nextKey { "NEXT PAGE" },
-                     storeKey { "STORE" }, utilityKey { "UTILITY" }, inLevelsKey { "IN LEVELS" }, bypassKey { "BYPASS" };
-    std::array<juce::TextButton, 4> slotKeys;
-    juce::Slider wheel;
-    double lastWheel = 0.0;
+    // header
+    juce::TextButton bypassKey { "BYPASS" }, compareKey { "COMPARE" };
 
     // left column
     juce::ComboBox outPort, inPort, sysexCh;
     juce::TextButton userBank { "USER" }, factoryBank { "FACTORY" }, loadButton { "LOAD" };
     juce::Slider programNumber;
-    juce::TextButton getButton { "GET" }, undoButton { "UNDO" }, compareButton { "COMPARE" }, backupButton { "BACKUP" },
+    juce::TextButton getButton { "GET" }, undoButton { "UNDO" }, backupButton { "BACKUP" },
                      logButton { "SAVE LOG" }, saveButton { "SAVE" }, openButton { "OPEN" }, sendButton { "SEND" };
+    std::array<juce::TextButton, Studio400Processor::numAutoSlots> autoRows;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::Label statusLabel;
     juce::Array<juce::MidiDeviceInfo> outDevices, inDevices;
 
     // modules
     juce::OwnedArray<juce::TextButton> moduleTabs;
-    juce::ComboBox fxType;
+    juce::TextButton onOffButton { "ON" };
     juce::Viewport viewport;
-    juce::Component pageArea;
+    struct GroupArea : juce::Component
+    {
+        struct Card { juce::Rectangle<int> bounds; juce::String title; };
+        std::vector<Card> cards;
+        void paint (juce::Graphics&) override;
+    };
+    GroupArea groupArea;
     juce::OwnedArray<ParamKnob> knobs;
     std::vector<Param> shownParams;
 
-    int selectedModule = 0, lcdPage = 1, lcdSlot = 1;
+    int selectedModule = 0;
+    int touchedModule = -1, touchedParam = -1;
     int lastLayoutSignature = -1;
-    juce::String lastStatus;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Studio400Editor)
 };

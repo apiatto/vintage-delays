@@ -189,4 +189,62 @@ inline bool writeParam (const FxType* fx, std::vector<int>& block, int number, i
     else block[(size_t) s.offset] = value & 0xff;
     return true;
 }
+// Editor grouping: parameters are shown by function instead of by display page.
+enum class Group { hidden, mix, delay, reverb, primary, secondary, modulation, tone, dynamics, levels, lfo, modDynamics, input, output, other };
+
+inline const char* groupTitle (Group g)
+{
+    switch (g)
+    {
+        case Group::mix:         return "MIX";
+        case Group::delay:       return "DELAY";
+        case Group::reverb:      return "REVERB";
+        case Group::primary:     return "PRIMARY";
+        case Group::secondary:   return "SECONDARY";
+        case Group::modulation:  return "MODULATION";
+        case Group::tone:        return "TONE / FILTER";
+        case Group::dynamics:    return "DYNAMICS";
+        case Group::levels:      return "LEVELS & PAN";
+        case Group::lfo:         return "LFO";
+        case Group::modDynamics: return "DYNAMIC SOURCE";
+        case Group::input:       return "INPUT";
+        case Group::output:      return "OUTPUT";
+        case Group::other:       return "OTHER";
+        case Group::hidden:      break;
+    }
+    return "";
+}
+
+inline Group groupOf (const char* name)
+{
+    const std::string n (name);
+    auto starts = [&n] (const char* s) { return n.rfind (s, 0) == 0; };
+    auto ends = [&n] (const std::string& s) { return n.size() >= s.size() && n.compare (n.size() - s.size(), s.size(), s) == 0; };
+    if (n == "On/Off" || n == "FX Type" || n == "FX type" || n == "FXType" || starts ("Default") || nameHas (name, "(ignore)")
+        || starts ("Link "))
+        return Group::hidden;
+    if (n == "Input Mode") return Group::input;
+    if (n == "Out Mode" || n == "Out Level") return Group::output;
+    if (starts ("LFO") || starts ("L-1") || starts ("L-2")) return Group::lfo;
+    if (starts ("Dyn ")) return Group::modDynamics;
+    if (starts ("Primary")) return Group::primary;
+    if (starts ("Second")) return Group::secondary;
+    if (n == "FX Level" || n == "FX level" || n == "Dry Level" || n == "Balance" || starts ("Bal ") || n == "Level") return Group::mix;
+    if (starts ("Out") || nameHas (name, " Out") || starts ("Pan") || ends ("Pan") || ends ("Level") || ends ("Lvl") || nameHas (name, "Blend"))
+        return Group::levels;
+    if (nameHas (name, "Thrsh") || n == "Attack" || n == "Release" || n == "Ratio" || n == "Attn" || n == "Hold") return Group::dynamics;
+    if (n == "Density" || n == "Diffusion" || n == "Dispersion" || nameHas (name, "Decay") || nameHas (name, "Size")
+        || nameHas (name, "Reflection") || nameHas (name, "Damp") || n == "Reverb Type" || n == "Type" || n == "Room Echo")
+        return Group::reverb;
+    if (nameHas (name, "Delay") || starts ("Dly") || nameHas (name, "eedBack") || nameHas (name, "eedback") || n == "Time")
+        return Group::delay;
+    if (nameHas (name, "Speed") || nameHas (name, "Depth") || n == "Waveform" || n == "WvFrm" || n == "Shape Type"
+        || nameHas (name, "Acceleration") || nameHas (name, "Doppler") || n == "Spread" || starts ("Width") || starts ("Dtn")
+        || starts ("Detn") || starts ("Shft") || n == "Interval" || n == "Key" || n == "Scale" || n == "Mode" || n == "Smooth Pitch")
+        return Group::modulation;
+    if (starts ("X-Over") || starts ("Freq") || nameHas (name, "LPF") || nameHas (name, "Filter") || nameHas (name, "Low")
+        || n == "Gain" || n == "Smear" || nameHas (name, "Shlv") || nameHas (name, "Hz") || starts ("Phase"))
+        return Group::tone;
+    return Group::other;
+}
 } // namespace s400

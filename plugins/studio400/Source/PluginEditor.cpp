@@ -99,18 +99,16 @@ ParamKnob::ParamKnob()
     knob.setMouseDragSensitivity (300);
     knob.setRotaryParameters (juce::MathConstants<float>::pi * 1.25f, juce::MathConstants<float>::pi * 2.75f, true);
     knob.onValueChange = [this] { if (onChange) onChange ((int) knob.getValue()); repaint(); };
-    knob.onDragStart = [this] { if (onSelect) onSelect(); };
     knob.addMouseListener (this, false);   // right-click on the knob opens the automation menu
     knob.setPopupMenuEnabled (false);
-    knob.setTooltip ("Right-click: control this parameter from Logic (Auto 1-8)");
+    knob.setTooltip ("Drag to change. Right-click: control this parameter from Logic (Auto 1-8)");
     addAndMakeVisible (knob);
 }
 
-void ParamKnob::set (const juce::String& n, int value, bool sel, s400::ValueKind k, int maxValue, int slot)
+void ParamKnob::set (const juce::String& n, int value, s400::ValueKind k, int maxValue, int slot)
 {
     autoSlot = slot;
     name = n;
-    selected = sel;
     kind = k;
     auto r = s400::rangeOf (k);
     if (k == s400::ValueKind::ms16 && maxValue > 0) r.hi = maxValue;
@@ -120,83 +118,73 @@ void ParamKnob::set (const juce::String& n, int value, bool sel, s400::ValueKind
     repaint();
 }
 
-void ParamKnob::resized() { knob.setBounds (getLocalBounds().withHeight (50).withSizeKeepingCentre (50, 50).withY (0)); }
+void ParamKnob::resized() { knob.setBounds ((getWidth() - 58) / 2, 2, 58, 58); }
 
 void ParamKnob::paint (juce::Graphics& g)
 {
-    if (selected)
-    {
-        g.setColour (amber);
-        g.drawEllipse (knob.getBounds().toFloat().reduced (7.0f), 1.8f);
-    }
-    g.setColour (juce::Colour (0xffaaaaaa));
-    g.setFont (juce::FontOptions (10.5f));
-    g.drawFittedText (name, 0, 48, getWidth(), 14, juce::Justification::centred, 1);
-    g.setColour (green);
-    g.setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 12.0f, juce::Font::plain));
-    g.drawText (juce::String (s400::formatValue (kind, (int) knob.getValue())), 0, 62, getWidth(), 14, juce::Justification::centred);
+    using namespace s400ui;
     if (autoSlot >= 0)
     {
         g.setColour (amber);
-        g.setFont (juce::FontOptions (9.0f, juce::Font::bold));
-        g.drawText ("A" + juce::String (autoSlot + 1), getWidth() - 20, 0, 20, 10, juce::Justification::right);
+        g.drawEllipse (knob.getBounds().toFloat().reduced (1.0f), 2.2f);
+        auto pill = juce::Rectangle<float> ((float) getWidth() - 30.0f, 0.0f, 28.0f, 15.0f);
+        g.fillRoundedRectangle (pill, 7.0f);
+        g.setColour (juce::Colours::black);
+        g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+        g.drawText ("A" + juce::String (autoSlot + 1), pill, juce::Justification::centred);
     }
+    g.setColour (label);
+    g.setFont (juce::FontOptions (12.5f));
+    g.drawFittedText (name, 2, 60, getWidth() - 4, 28, juce::Justification::centredTop, 2, 0.85f);
+    g.setColour (autoSlot >= 0 ? amber : green);
+    g.setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 15.0f, juce::Font::bold));
+    g.drawText (juce::String (s400::formatValue (kind, (int) knob.getValue())), 0, 88, getWidth(), 18, juce::Justification::centred);
 }
 
 void ParamKnob::mouseDown (const juce::MouseEvent& e)
 {
-    if (e.mods.isPopupMenu()) { if (onAssignMenu) onAssignMenu(); return; }
-    if (e.eventComponent == this && onSelect) onSelect();
+    if (e.mods.isPopupMenu() && onAssignMenu) onAssignMenu();
 }
 
 //==============================================================================
+void Studio400Editor::GroupArea::paint (juce::Graphics& g)
+{
+    for (const auto& c : cards)
+    {
+        g.setColour (s400ui::card);
+        g.fillRoundedRectangle (c.bounds.toFloat(), 5.0f);
+        g.setColour (juce::Colour (0xff34343a));
+        g.drawRoundedRectangle (c.bounds.toFloat().reduced (0.5f), 5.0f, 1.0f);
+        g.setColour (s400ui::green);
+        g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+        g.drawText (c.title, c.bounds.getX() + 12, c.bounds.getY() + 7, c.bounds.getWidth() - 20, 16, juce::Justification::left);
+    }
+}
+
 namespace
 {
-constexpr int faceH = 150, leftW = 250, statusH = 26;
+constexpr int headerH = 80, leftW = 250, statusH = 28;
 
 juce::String twoHex (int v) { return juce::String::toHexString (v).paddedLeft ('0', 2).toUpperCase(); }
+
+juce::String shortTitle (const Studio400Processor::ModuleState& m)
+{
+    if (m.classId >= 0x07 && m.classId <= 0x0a) return "INPUT";
+    if (m.classId >= 0x02 && m.classId <= 0x06) return "OUTPUT";
+    return m.title();
+}
 } // namespace
 
 Studio400Editor::Studio400Editor (Studio400Processor& p) : AudioProcessorEditor (p), proc (p)
 {
     setLookAndFeel (&lnf);
 
-    for (auto* b : { &programKey, &fxEditKey, &prevKey, &nextKey, &storeKey, &utilityKey, &inLevelsKey, &bypassKey })
-        addAndMakeVisible (b);
-    programKey.setClickingTogglesState (false);
-    programKey.setToggleState (true, juce::dontSendNotification);
-    programKey.onClick = [this] { programNumber.grabKeyboardFocus(); };
-    programKey.setTooltip ("Choose a program on the left, then LOAD");
-    fxEditKey.onClick = [this] { if (! proc.getModules().empty()) selectModule ((selectedModule + 1) % (int) proc.getModules().size()); };
-    prevKey.onClick = [this] { lcdPage = juce::jmax (1, lcdPage - 1); lcdSlot = 1; refreshValues(); };
-    nextKey.onClick = [this] { lcdPage = juce::jmin (pagesOf (selectedModule), lcdPage + 1); lcdSlot = 1; refreshValues(); };
-    storeKey.setEnabled (false);
-    storeKey.setTooltip ("STORE from the editor comes after the first tests: for now store on the unit");
-    utilityKey.setEnabled (false);
-    inLevelsKey.onClick = [this] { proc.requestGet(); };
-    inLevelsKey.setTooltip ("Reads the input levels again (shown in the status line)");
     bypassKey.onClick = [this] { proc.pressKey (s400::sysex::key::bypass); };
     bypassKey.setTooltip ("Presses BYPASS on the unit");
-    for (int i = 0; i < 4; ++i)
-    {
-        slotKeys[(size_t) i].setButtonText (juce::String (i + 1));
-        slotKeys[(size_t) i].onClick = [this, i] { lcdSlot = i + 1; refreshValues(); };
-        addAndMakeVisible (slotKeys[(size_t) i]);
-    }
-    wheel.setComponentID ("wheel");
-    wheel.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-    wheel.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-    wheel.setRange (-100000.0, 100000.0, 1.0);
-    wheel.setValue (0.0, juce::dontSendNotification);
-    wheel.setMouseDragSensitivity (600);
-    wheel.onValueChange = [this]
-    {
-        const double v = wheel.getValue();
-        const int steps = (int) std::floor (v - lastWheel);
-        if (steps != 0) { lastWheel += steps; nudgeSelected (steps); }
-    };
-    wheel.setTooltip ("Changes the selected value (amber ring)");
-    addAndMakeVisible (wheel);
+    compareKey.onClick = [this] { proc.pressKey (s400::sysex::key::compare); };
+    compareKey.setTooltip ("Presses PROGRAM on the unit: compare with the stored program");
+    addAndMakeVisible (bypassKey);
+    addAndMakeVisible (compareKey);
 
     // left column
     for (auto* c : { &outPort, &inPort, &sysexCh })
@@ -220,20 +208,20 @@ Studio400Editor::Studio400Editor (Studio400Processor& p) : AudioProcessorEditor 
     userBank.onClick = updateRange;
     factoryBank.onClick = updateRange;
     programNumber.setSliderStyle (juce::Slider::IncDecButtons);
-    programNumber.setTextBoxStyle (juce::Slider::TextBoxLeft, false, 70, 26);
+    programNumber.setTextBoxStyle (juce::Slider::TextBoxLeft, false, 60, 26);
     updateRange();
     programNumber.setValue (juce::jmax (1, proc.getProgramNumber() + 1), juce::dontSendNotification);
     addAndMakeVisible (programNumber);
     loadButton.onClick = [this] { proc.selectProgram (factoryBank.getToggleState() ? 1 : 0, (int) programNumber.getValue() - 1); };
-    loadButton.setTooltip ("Selects the program on the unit and reads it");
+    loadButton.setTooltip ("Selects this program on the unit and reads it");
     addAndMakeVisible (loadButton);
 
     getButton.onClick = [this] { proc.requestGet(); };
-    getButton.setTooltip ("Reads the unit's current program: modules and every value");
+    getButton.setTooltip ("Reads the unit's current program: effects and every value");
+    sendButton.onClick = [this] { proc.sendAllValues(); };
+    sendButton.setTooltip ("Sends every value shown here to the unit's current program (not stored on the unit)");
     undoButton.onClick = [this] { proc.requestUndo(); };
     undoButton.setTooltip ("The unit reloads the stored program: edits not stored are lost");
-    compareButton.onClick = [this] { proc.pressKey (s400::sysex::key::compare); };
-    compareButton.setTooltip ("Presses PROGRAM on the unit (compare with the stored program)");
     backupButton.onClick = [this] { proc.requestBackup(); };
     backupButton.setTooltip ("Saves the 100 User programs and the utility settings to Documents/Studio 400 Editor");
     logButton.onClick = [this]
@@ -259,7 +247,7 @@ Studio400Editor::Studio400Editor (Studio400Processor& p) : AudioProcessorEditor 
                                                        juce::dontSendNotification);
                               });
     };
-    saveButton.setTooltip ("Saves the current program (effects and values) as a file in Documents/Studio 400 Editor/Programs");
+    saveButton.setTooltip ("Saves the current program (effects and values) in Documents/Studio 400 Editor/Programs");
     openButton.onClick = [this]
     {
         auto folder = proc.getProgramsFolder();
@@ -275,27 +263,35 @@ Studio400Editor::Studio400Editor (Studio400Processor& p) : AudioProcessorEditor 
                               });
     };
     openButton.setTooltip ("Opens a program saved on the Mac and sends its values to the unit (not stored on the unit)");
-    sendButton.onClick = [this] { proc.sendAllValues(); };
-    sendButton.setTooltip ("Sends every value shown here to the unit's current program (not stored on the unit)");
-    for (auto* b : { &getButton, &undoButton, &compareButton, &backupButton, &logButton, &saveButton, &openButton, &sendButton })
+    for (auto* b : { &getButton, &sendButton, &undoButton, &backupButton, &saveButton, &openButton, &logButton })
         addAndMakeVisible (b);
     getButton.setToggleState (true, juce::dontSendNotification);
     getButton.setClickingTogglesState (false);
 
-    statusLabel.setFont (juce::FontOptions (11.5f));
-    statusLabel.setColour (juce::Label::textColourId, juce::Colour (0xff999999));
+    for (int i = 0; i < Studio400Processor::numAutoSlots; ++i)
+    {
+        auto& row = autoRows[(size_t) i];
+        row.setTooltip ("Automate \"Auto " + juce::String (i + 1) + "\" in Logic. Right-click a knob to assign it; click here to show its module");
+        row.onClick = [this, i] { const auto a = proc.getAutoSlot (i); if (a.module >= 0 && a.module < (int) proc.getModules().size()) selectModule (a.module); };
+        addAndMakeVisible (row);
+    }
+
+    statusLabel.setFont (juce::FontOptions (13.0f));
+    statusLabel.setColour (juce::Label::textColourId, juce::Colour (0xffbbbbbb));
     addAndMakeVisible (statusLabel);
 
-    // module header and pages
-    int index = 1;
-    for (int i = 0; i < s400::numFxTypes; ++i)
-        fxType.addItem (juce::String (s400::fxTypes[i].name) + "  (" + twoHex (s400::fxTypes[i].id) + "h)", index++);
-    // The module's effect comes from 26h. Parameter 1 (FX Type) holds the variation shown next to the effect
-    // name on the unit (22h = BrightHall on Dual Reverb), not the effect ID, so the list is read-only for now.
-    fxType.setEnabled (false);
-    fxType.setTooltip ("Effect of the module, as reported by the unit");
-    addAndMakeVisible (fxType);
-    viewport.setViewedComponent (&pageArea, false);
+    // module header and groups
+    onOffButton.setClickingTogglesState (true);
+    onOffButton.onClick = [this]
+    {
+        proc.setValue (selectedModule, 0, onOffButton.getToggleState() ? 1 : 0);
+        touchedModule = selectedModule;
+        touchedParam = 0;
+        refreshValues();
+    };
+    onOffButton.setTooltip ("Switches this effect on or off on the unit");
+    addAndMakeVisible (onOffButton);
+    viewport.setViewedComponent (&groupArea, false);
     viewport.setScrollBarsShown (true, false);
     addAndMakeVisible (viewport);
 
@@ -320,26 +316,19 @@ std::vector<Studio400Editor::Param> Studio400Editor::paramsOf (int module) const
     if (module < 0 || module >= (int) mods.size())
         return out;
     const auto& m = mods[(size_t) module];
-    int known = 0;
     if (const auto* f = m.fx())
-    {
         for (int i = 0; i < f->numParams; ++i)
-            out.push_back ({ f->params[i].number, f->params[i].page, f->params[i].name });
-        known = f->numParams;
-    }
+            out.push_back ({ f->params[i].number, f->params[i].name, s400::groupOf (f->params[i].name) });
     // Parameters the table does not name (Modifiers, In/Out modes, or more values than documented),
     // addressed by their byte position in the block.
     const int used = m.fx() != nullptr ? s400::bytesUsed (m.fx(), m.values.size()) : 0;
     for (int i = used; i < (int) m.values.size(); ++i)
     {
-        const int lastPage = known > 0 ? out[(size_t) known - 1].page : 0;
         const juce::String named (m.classId == 0x01 && m.values.size() == 64 ? juce::String (s400::modifierParamName (i))
                                                                               : juce::String (s400::ioParamName (m.classId, i)));
-        out.push_back ({ i, lastPage + (i - used) / 4 + 1, named.isNotEmpty() ? named : "P" + twoHex (i) });
+        const auto name = named.isNotEmpty() ? named : "Byte " + juce::String (i);
+        out.push_back ({ i, name, named.isNotEmpty() ? s400::groupOf (name.toRawUTF8()) : s400::Group::other });
     }
-    if (known == 0)
-        for (auto& p : out)
-            p.page = p.number / 4 + 1;
     return out;
 }
 
@@ -350,34 +339,37 @@ juce::String Studio400Editor::paramName (int module, int number) const
     return "P" + juce::String (number);
 }
 
-int Studio400Editor::pagesOf (int module) const
-{
-    int pages = 1;
-    for (const auto& p : paramsOf (module))
-        pages = juce::jmax (pages, p.page);
-    return pages;
-}
-
 void Studio400Editor::selectModule (int m)
 {
     selectedModule = m;
-    lcdPage = 1;
-    lcdSlot = 1;
     lastLayoutSignature = -1;
+    viewport.setViewPosition (0, 0);
     rebuild();
 }
 
-void Studio400Editor::nudgeSelected (int delta)
+void Studio400Editor::showAssignMenu (int module, int number)
 {
-    const auto params = paramsOf (selectedModule);
-    std::vector<Param> page;
-    for (const auto& p : params)
-        if (p.page == lcdPage) page.push_back (p);
-    if (lcdSlot < 1 || lcdSlot > (int) page.size())
-        return;
-    const int n = page[(size_t) lcdSlot - 1].number;
-    proc.setValue (selectedModule, n, proc.getValue (selectedModule, n) + delta);
-    refreshValues();
+    juce::PopupMenu menu;
+    menu.addSectionHeader ("Control from Logic: " + paramName (module, number));
+    const int current = proc.autoSlotOf (module, number);
+    for (int i = 0; i < Studio400Processor::numAutoSlots; ++i)
+    {
+        const auto a = proc.getAutoSlot (i);
+        juce::String text = "Auto " + juce::String (i + 1);
+        if (a.module >= 0 && i != current)
+            text << "  (now: " << paramName (a.module, a.parameter) << ", module " << (a.module + 1) << ")";
+        menu.addItem (i + 1, text, true, i == current);
+    }
+    menu.addSeparator();
+    menu.addItem (100, "No automation", current >= 0);
+    menu.showMenuAsync (juce::PopupMenu::Options(), [this, module, number, current] (int r)
+    {
+        if (r >= 1 && r <= Studio400Processor::numAutoSlots)
+            proc.assignAuto (r - 1, module, number);
+        else if (r == 100 && current >= 0)
+            proc.assignAuto (current, -1, -1);
+        refreshValues();
+    });
 }
 
 void Studio400Editor::changeListenerCallback (juce::ChangeBroadcaster*)
@@ -386,6 +378,12 @@ void Studio400Editor::changeListenerCallback (juce::ChangeBroadcaster*)
     const auto s = proc.takeStatus();
     if (s.isNotEmpty())
         statusLabel.setText (s, juce::dontSendNotification);
+    if (proc.getProgramNumber() >= 0)
+    {
+        (proc.getProgramBank() == 1 ? factoryBank : userBank).setToggleState (true, juce::dontSendNotification);
+        programNumber.setRange (1.0, proc.getProgramBank() == 1 ? 191.0 : 100.0, 1.0);
+        programNumber.setValue (proc.getProgramNumber() + 1, juce::dontSendNotification);
+    }
 }
 
 void Studio400Editor::timerCallback()
@@ -429,7 +427,6 @@ void Studio400Editor::rebuild()
     if (selectedModule >= (int) mods.size())
         selectedModule = 0;
 
-    // Tabs follow the module list.
     int signature = (int) mods.size() * 1000 + selectedModule;
     for (const auto& m : mods) signature = signature * 31 + m.classId * 256 + m.effectId + (int) m.values.size();
     if (signature != lastLayoutSignature)
@@ -440,63 +437,35 @@ void Studio400Editor::rebuild()
         for (int i = 0; i < (int) mods.size(); ++i)
         {
             const auto& m = mods[(size_t) i];
-            juce::String label = m.isEffect() ? juce::String (++fxIndex) + " " + m.title() : m.title();
-            auto* b = moduleTabs.add (new juce::TextButton (label));
-            b->setToggleState (i == selectedModule, juce::dontSendNotification);
-            b->setTooltip (juce::String ("Module ") + juce::String (i) + ": class " + s400::sysex::className (m.classId)
+            auto* b = moduleTabs.add (new juce::TextButton (m.isEffect() ? juce::String (++fxIndex) + "  " + m.title() : shortTitle (m)));
+            b->setTooltip (juce::String ("Module ") + juce::String (i + 1) + ": class " + s400::sysex::className (m.classId)
                            + ", ID " + twoHex (m.effectId) + "h");
             b->onClick = [this, i] { selectModule (i); };
             addAndMakeVisible (b);
         }
-        layoutModuleTabs();
 
-        // Pages of the selected module.
         knobs.clear();
         shownParams.clear();
-        const auto params = paramsOf (selectedModule);
+        auto params = paramsOf (selectedModule);
+        // Function order; inside a group the unit's order.
+        std::stable_sort (params.begin(), params.end(), [] (const Param& a, const Param& b) { return (int) a.group < (int) b.group; });
         for (const auto& p : params)
         {
+            if (p.group == s400::Group::hidden)
+                continue;
             shownParams.push_back (p);
             auto* k = knobs.add (new ParamKnob());
             const int number = p.number;
-            const int page = p.page;
-            k->onChange = [this, number] (int v) { proc.setValue (selectedModule, number, v); repaint(); };
-            k->onAssignMenu = [this, number]
+            k->onChange = [this, number] (int v)
             {
-                juce::PopupMenu menu;
-                const int current = proc.autoSlotOf (selectedModule, number);
-                for (int i = 0; i < Studio400Processor::numAutoSlots; ++i)
-                {
-                    const auto a = proc.getAutoSlot (i);
-                    juce::String label = "Auto " + juce::String (i + 1);
-                    if (a.module >= 0 && i != current)
-                        label << "  (now M" << (a.module + 1) << " " << paramName (a.module, a.parameter) << ")";
-                    menu.addItem (i + 1, label, true, i == current);
-                }
-                menu.addSeparator();
-                menu.addItem (100, "No automation", current >= 0);
-                const int module = selectedModule;
-                menu.showMenuAsync (juce::PopupMenu::Options(), [this, module, number, current] (int r)
-                {
-                    if (r >= 1 && r <= Studio400Processor::numAutoSlots)
-                        proc.assignAuto (r - 1, module, number);
-                    else if (r == 100 && current >= 0)
-                        proc.assignAuto (current, -1, -1);
-                    refreshValues();
-                });
+                proc.setValue (selectedModule, number, v);
+                touchedModule = selectedModule;
+                touchedParam = number;
+                repaint (0, 0, getWidth(), headerH);
             };
-            k->onSelect = [this, number, page]
-            {
-                lcdPage = page;
-                int slot = 0;
-                for (const auto& q : paramsOf (selectedModule))
-                    if (q.page == page) { ++slot; if (q.number == number) break; }
-                lcdSlot = slot;
-                refreshValues();
-            };
-            pageArea.addAndMakeVisible (k);
+            k->onAssignMenu = [this, number] { showAssignMenu (selectedModule, number); };
+            groupArea.addAndMakeVisible (k);
         }
-        fxType.setVisible (! mods.empty() && mods[(size_t) selectedModule].isEffect());
         resized();
     }
     refreshValues();
@@ -505,28 +474,71 @@ void Studio400Editor::rebuild()
 void Studio400Editor::refreshValues()
 {
     const auto& mods = proc.getModules();
-    if (! mods.empty() && selectedModule < (int) mods.size())
+    const bool haveModule = ! mods.empty() && selectedModule < (int) mods.size();
+    if (haveModule)
     {
         const auto& m = mods[(size_t) selectedModule];
-        std::vector<Param> page;
-        for (const auto& p : paramsOf (selectedModule))
-            if (p.page == lcdPage) page.push_back (p);
-        const int selectedNumber = lcdSlot >= 1 && lcdSlot <= (int) page.size() ? page[(size_t) lcdSlot - 1].number : -1;
         for (size_t i = 0; i < shownParams.size() && i < (size_t) knobs.size(); ++i)
         {
             const int n = shownParams[i].number;
-            knobs[(int) i]->set (shownParams[i].name, proc.getValue (selectedModule, n), n == selectedNumber,
-                                 proc.getKind (selectedModule, n), s400::maxDelayMs (m.fx()),
-                                 proc.autoSlotOf (selectedModule, n));
+            knobs[(int) i]->set (shownParams[i].name, proc.getValue (selectedModule, n), proc.getKind (selectedModule, n),
+                                 s400::maxDelayMs (m.fx()), proc.autoSlotOf (selectedModule, n));
         }
-        if (m.isEffect())
-            for (int i = 0; i < s400::numFxTypes; ++i)
-                if (s400::fxTypes[i].id == m.effectId)
-                    fxType.setSelectedItemIndex (i, juce::dontSendNotification);
+        onOffButton.setVisible (m.isEffect());
+        const bool on = m.isEffect() && ! m.values.empty() && proc.getValue (selectedModule, 0) != 0;
+        onOffButton.setToggleState (on, juce::dontSendNotification);
+        onOffButton.setButtonText (on ? "ON" : "OFF");
     }
-    for (int i = 0; i < 4; ++i)
-        slotKeys[(size_t) i].setToggleState (lcdSlot == i + 1, juce::dontSendNotification);
+    else
+        onOffButton.setVisible (false);
+
+    for (int i = 0; i < moduleTabs.size(); ++i)
+    {
+        moduleTabs[i]->setToggleState (i == selectedModule, juce::dontSendNotification);
+        const auto& m = mods[(size_t) i];
+        moduleTabs[i]->setAlpha (m.isEffect() && ! m.values.empty() && proc.getValue (i, 0) == 0 ? 0.55f : 1.0f);
+    }
+
+    for (int i = 0; i < Studio400Processor::numAutoSlots; ++i)
+    {
+        const auto a = proc.getAutoSlot (i);
+        juce::String t = "Auto " + juce::String (i + 1) + "   ";
+        if (a.module >= 0 && a.module < (int) mods.size())
+            t << juce::String (a.module + 1) << " " << shortTitle (mods[(size_t) a.module]).substring (0, 10) << " · " << paramName (a.module, a.parameter);
+        else if (a.module >= 0)
+            t << "module " << (a.module + 1) << " (not in this program)";
+        else
+            t << "-";
+        autoRows[(size_t) i].setButtonText (t);
+        autoRows[(size_t) i].setToggleState (a.module >= 0 && a.module == selectedModule, juce::dontSendNotification);
+    }
     repaint();
+}
+
+juce::String Studio400Editor::routingText() const
+{
+    const auto& mods = proc.getModules();
+    juce::String in, out;
+    for (int i = 0; i < (int) mods.size(); ++i)
+    {
+        const auto& m = mods[(size_t) i];
+        if (m.values.empty()) continue;
+        if (m.classId >= 0x07 && m.classId <= 0x0a) in = s400::formatValue (s400::ValueKind::inMode, m.values[0]);
+        if (m.classId >= 0x02 && m.classId <= 0x06) out = s400::formatValue (s400::ValueKind::outMode, m.values[0]);
+    }
+    if (in.isEmpty() && out.isEmpty()) return {};
+    juce::String t = "Inputs: " + (in.isNotEmpty() ? in : juce::String ("?"));
+    if (in == "7 Quad Mono")
+    {
+        // Seen on the unit's display 5/12: in Quad Mono every input feeds only its own effect.
+        t << "  (";
+        int fx = 0;
+        for (const auto& m : mods)
+            if (m.isEffect() && fx < 4) { t << (fx > 0 ? ", " : "") << "IN " << (fx + 1) << " > " << (fx + 1); ++fx; }
+        t << ")";
+    }
+    t << "     Outputs: " << (out.isNotEmpty() ? out : juce::String ("?"));
+    return t;
 }
 
 //==============================================================================
@@ -534,270 +546,210 @@ void Studio400Editor::layoutModuleTabs()
 {
     if (moduleTabs.isEmpty())
         return;
-    auto area = juce::Rectangle<int> (leftW + 12, faceH + 12, getWidth() - leftW - 24, 40);
-    const int w = juce::jmin (150, (area.getWidth() - (moduleTabs.size() - 1) * 5) / moduleTabs.size());
+    auto area = juce::Rectangle<int> (leftW + 12, headerH + 10, getWidth() - leftW - 24, 36);
+    const int gap = 6;
+    int total = 0;
+    std::vector<int> widths;
     for (auto* b : moduleTabs)
     {
-        b->setBounds (area.removeFromLeft (w));
-        area.removeFromLeft (5);
+        const int w = juce::jmax (90, juce::GlyphArrangement::getStringWidthInt (juce::FontOptions (14.0f), b->getButtonText()) + 28);
+        widths.push_back (w);
+        total += w + gap;
+    }
+    const float scale = total > area.getWidth() ? (float) area.getWidth() / (float) total : 1.0f;
+    for (int i = 0; i < moduleTabs.size(); ++i)
+    {
+        moduleTabs[i]->setBounds (area.removeFromLeft ((int) (widths[(size_t) i] * scale)));
+        area.removeFromLeft ((int) (gap * scale));
     }
 }
 
 void Studio400Editor::resized()
 {
-    // faceplate
-    programKey.setBounds (600, 38, 72, 26);
-    fxEditKey.setBounds (600, 84, 72, 26);
-    for (int i = 0; i < 4; ++i)
-        slotKeys[(size_t) i].setBounds (686 + i * 42, 38, 34, 72);
-    prevKey.setBounds (860, 38, 70, 26);
-    nextKey.setBounds (934, 38, 70, 26);
-    inLevelsKey.setBounds (1008, 38, 70, 26);
-    storeKey.setBounds (860, 84, 70, 26);
-    utilityKey.setBounds (934, 84, 70, 26);
-    bypassKey.setBounds (1008, 84, 70, 26);
-    wheel.setBounds (1090, 36, 72, 72);
+    const int W = getWidth();
+    compareKey.setBounds (W - 204, 25, 92, 30);
+    bypassKey.setBounds (W - 104, 25, 92, 30);
 
     // left column
-    auto left = juce::Rectangle<int> (10, faceH + 12, leftW - 20, getHeight() - faceH - statusH - 20);
-    outPort.setBounds (left.removeFromTop (26)); left.removeFromTop (6);
-    inPort.setBounds (left.removeFromTop (26)); left.removeFromTop (6);
-    sysexCh.setBounds (left.removeFromTop (26)); left.removeFromTop (22);
+    auto left = juce::Rectangle<int> (12, headerH + 26, leftW - 24, getHeight() - headerH - statusH - 30);
+    outPort.setBounds (left.removeFromTop (26)); left.removeFromTop (5);
+    inPort.setBounds (left.removeFromTop (26)); left.removeFromTop (5);
+    sysexCh.setBounds (left.removeFromTop (26)); left.removeFromTop (28);
     auto banks = left.removeFromTop (28);
     userBank.setBounds (banks.removeFromLeft (banks.getWidth() / 2 - 3));
     factoryBank.setBounds (banks.removeFromRight (banks.getWidth() - 6));
-    left.removeFromTop (8);
+    left.removeFromTop (6);
     auto row = left.removeFromTop (28);
     loadButton.setBounds (row.removeFromRight (70));
     programNumber.setBounds (row.withTrimmedRight (8));
+    left.removeFromTop (28);
+    auto pair = [&left] (juce::Button& a, juce::Button& b)
+    {
+        auto r = left.removeFromTop (30);
+        a.setBounds (r.removeFromLeft (r.getWidth() / 2 - 4));
+        b.setBounds (r.removeFromRight (r.getWidth() - 8));
+        left.removeFromTop (6);
+    };
+    pair (getButton, sendButton);
+    pair (undoButton, backupButton);
     left.removeFromTop (22);
-    auto grid = left.removeFromTop (4 * 30 + 3 * 8);
-    auto cell = [&grid] (int i) { const int w = (grid.getWidth() - 8) / 2; return juce::Rectangle<int> (grid.getX() + (i % 2) * (w + 8), grid.getY() + (i / 2) * 38, w, 30); };
-    getButton.setBounds (cell (0));
-    sendButton.setBounds (cell (1));
-    saveButton.setBounds (cell (2));
-    openButton.setBounds (cell (3));
-    undoButton.setBounds (cell (4));
-    compareButton.setBounds (cell (5));
-    backupButton.setBounds (cell (6));
-    logButton.setBounds (cell (7));
-    statusLabel.setBounds (22, getHeight() - statusH, getWidth() - 30, statusH);
+    pair (saveButton, openButton);
+    logButton.setBounds (left.removeFromTop (24).removeFromLeft (left.getWidth() / 2 - 4));
+    left.removeFromTop (28);
+    for (auto& r : autoRows)
+    {
+        r.setBounds (left.removeFromTop (20));
+        left.removeFromTop (2);
+    }
+    statusLabel.setBounds (24, getHeight() - statusH, W - 30, statusH);
 
     // modules
     layoutModuleTabs();
-    fxType.setBounds (leftW + 120, faceH + 62, 260, 28);
-    viewport.setBounds (leftW + 12, faceH + 100, getWidth() - leftW - 24, getHeight() - faceH - statusH - 108);
+    const int rightX = leftW + 12, rightW = W - leftW - 24;
+    onOffButton.setBounds (rightX + rightW - 80, headerH + 76, 80, 30);
+    viewport.setBounds (rightX, headerH + 116, rightW, getHeight() - headerH - statusH - 122);
 
-    // page cards: 4 per row, 4 knobs per card row
-    const int cols = 4, gap = 10;
-    const int cardW = (viewport.getWidth() - 14 - (cols - 1) * gap) / cols;
-    std::vector<std::vector<int>> pages;   // knob indices per page
-    std::vector<int> pageNumbers;
-    for (size_t i = 0; i < shownParams.size(); ++i)
+    // group cards, flowing left to right
+    const int areaW = viewport.getWidth() - 12, gap = 10;
+    const int perRow = juce::jmax (1, (areaW - 16) / ParamKnob::cellW);
+    groupArea.cards.clear();
+    int x = 0, y = 0, rowH = 0;
+    size_t i = 0;
+    while (i < shownParams.size())
     {
-        const int pg = shownParams[i].page;
-        auto it = std::find (pageNumbers.begin(), pageNumbers.end(), pg);
-        if (it == pageNumbers.end()) { pageNumbers.push_back (pg); pages.emplace_back(); it = pageNumbers.end() - 1; }
-        pages[(size_t) (it - pageNumbers.begin())].push_back ((int) i);
-    }
-    int y = 0, rowH = 0;
-    for (size_t pi = 0; pi < pages.size(); ++pi)
-    {
-        const int col = (int) pi % cols;
-        if (col == 0 && pi > 0) { y += rowH + gap; rowH = 0; }
-        const int rows = ((int) pages[pi].size() + 3) / 4;
-        const int h = 26 + rows * 84;
+        const auto g = shownParams[i].group;
+        size_t end = i;
+        while (end < shownParams.size() && shownParams[end].group == g) ++end;
+        const int n = (int) (end - i);
+        const int cols = juce::jmin (n, perRow), rows = (n + perRow - 1) / perRow;
+        const int w = 16 + cols * ParamKnob::cellW, h = 32 + rows * ParamKnob::cellH;
+        if (x > 0 && x + w > areaW) { x = 0; y += rowH + gap; rowH = 0; }
+        groupArea.cards.push_back ({ { x, y, w, h }, s400::groupTitle (g) });
+        for (int k = 0; k < n; ++k)
+            knobs[(int) (i + (size_t) k)]->setBounds (x + 8 + (k % perRow) * ParamKnob::cellW, y + 28 + (k / perRow) * ParamKnob::cellH,
+                                                    ParamKnob::cellW, ParamKnob::cellH);
+        x += w + gap;
         rowH = juce::jmax (rowH, h);
-        const int x = col * (cardW + gap);
-        for (size_t k = 0; k < pages[pi].size(); ++k)
-        {
-            const int kx = x + 6 + (int) (k % 4) * ((cardW - 12) / 4);
-            const int ky = y + 22 + (int) (k / 4) * 84;
-            knobs[pages[pi][k]]->setBounds (kx, ky, (cardW - 12) / 4, 80);
-        }
+        i = end;
     }
-    pageArea.setSize (viewport.getWidth() - 14, juce::jmax (y + rowH + 4, 10));
-    pageArea.getProperties().set ("cardW", cardW);
+    groupArea.setSize (areaW, juce::jmax (y + rowH + 4, 10));
     repaint();
 }
 
 //==============================================================================
 void Studio400Editor::paint (juce::Graphics& g)
 {
+    using namespace s400ui;
     g.fillAll (panel);
-
-    // faceplate
-    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff232326), 0, 0, juce::Colour (0xff121214), 0, (float) faceH, false));
-    g.fillRect (0, 0, getWidth(), faceH);
-    g.setColour (juce::Colour (0xff0c0c0d));
-    g.fillRect (0, 0, 12, faceH);
-    g.fillRect (getWidth() - 12, 0, 12, faceH);
-    g.setColour (juce::Colours::black);
-    g.fillRect (0, faceH - 2, getWidth(), 2);
-    g.setColour (juce::Colour (0xffe8e8e8));
-    g.setFont (juce::FontOptions (juce::Font::getDefaultSerifFontName(), 26.0f, juce::Font::italic));
-    g.drawText ("Quad 400", 26, 46, 130, 32, juce::Justification::left);
-    g.setColour (juce::Colour (0xff888888));
-    g.setFont (juce::FontOptions (8.5f));
-    g.drawText ("4 IN  4 OUT  EDITOR", 28, 80, 130, 12, juce::Justification::left);
-    g.setFont (juce::FontOptions (8.0f));
-    g.drawText ("COMPARE", 600, 24, 70, 12, juce::Justification::centred);
-    g.drawText ("AUTO LEVELS", 1008, 24, 70, 12, juce::Justification::centred);
-    for (int i = 0; i < 4; ++i)
-        g.drawText (juce::String (i + 5), 686 + i * 42, 112, 34, 12, juce::Justification::centred);
-
-    paintLcd (g, { 160.0f, 18.0f, 440.0f, 114.0f });
+    paintHeader (g);
 
     // left column captions
-    g.setColour (green);
-    g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
-    g.drawText ("PROGRAM", 10, faceH + 12 + 3 * 32 + 4, 200, 14, juce::Justification::left);
+    auto caption = [&g] (const juce::String& t, int y)
+    {
+        g.setColour (green);
+        g.setFont (juce::FontOptions (11.5f, juce::Font::bold));
+        g.drawText (t, 12, y, leftW - 24, 16, juce::Justification::left);
+    };
+    caption ("MIDI", headerH + 8);
+    caption ("PROGRAM ON THE UNIT", userBank.getY() - 20);
+    caption ("UNIT (EDIT BUFFER)", getButton.getY() - 20);
+    caption ("PROGRAMS ON THE MAC", saveButton.getY() - 20);
+    caption ("LOGIC AUTOMATION", autoRows[0].getY() - 20);
     g.setColour (juce::Colours::black);
-    g.fillRect (leftW - 1, faceH, 1, getHeight() - faceH - statusH);
+    g.fillRect (leftW - 1, headerH, 1, getHeight() - headerH - statusH);
 
     // module header
     const auto& mods = proc.getModules();
-    g.setColour (text);
-    g.setFont (juce::FontOptions (16.0f, juce::Font::bold));
+    const int rightX = leftW + 12, rightW = getWidth() - leftW - 24;
     if (mods.empty())
     {
-        g.setColour (dim);
-        g.setFont (juce::FontOptions (13.0f));
-        g.drawFittedText ("Press GET to read the program on the unit, or LOAD to select one.\n"
-                          "Values are raw numbers (0-255) until their coding is confirmed on the unit.",
-                          leftW + 20, faceH + 60, getWidth() - leftW - 40, 60, juce::Justification::topLeft, 3);
+        g.setColour (label);
+        g.setFont (juce::FontOptions (15.0f));
+        g.drawFittedText ("Press GET to read the program that is on the unit now,\nor choose a program on the left and press LOAD.",
+                          rightX + 8, headerH + 70, rightW - 16, 60, juce::Justification::topLeft, 3);
     }
     else
     {
-        const auto& m = mods[(size_t) juce::jlimit (0, (int) mods.size() - 1, selectedModule)];
-        g.drawText ("Module " + juce::String (selectedModule + 1), leftW + 14, faceH + 62, 100, 28, juce::Justification::left);
         g.setColour (dim);
-        g.setFont (juce::FontOptions (11.0f));
-        g.drawText (juce::String (s400::sysex::className (m.classId)) + " - " + juce::String ((int) m.values.size()) + " values - "
-                        + juce::String (pagesOf (selectedModule)) + " pages" + (proc.isLayoutConfirmed() ? "" : "  (layout not confirmed)"),
-                    leftW + 400, faceH + 62, getWidth() - leftW - 420, 28, juce::Justification::right);
-    }
+        g.setFont (juce::FontOptions (12.5f));
+        g.drawText (routingText(), rightX + 2, headerH + 50, rightW, 18, juce::Justification::left);
 
-    // page cards (drawn behind the knobs, in the viewport's coordinates)
-    if (! shownParams.empty())
-    {
-        const auto vp = viewport.getBounds();
-        g.saveState();
-        g.reduceClipRegion (vp);
-        const int cols = 4, gap = 10;
-        const int cardW = (int) pageArea.getProperties()["cardW"];
-        const auto origin = vp.getPosition() - viewport.getViewPosition();
-        std::vector<int> pageNumbers;
-        for (const auto& p : shownParams)
-            if (std::find (pageNumbers.begin(), pageNumbers.end(), p.page) == pageNumbers.end())
-                pageNumbers.push_back (p.page);
-        for (size_t pi = 0; pi < pageNumbers.size(); ++pi)
+        const auto& m = mods[(size_t) juce::jlimit (0, (int) mods.size() - 1, selectedModule)];
+        g.setColour (text);
+        g.setFont (juce::FontOptions (21.0f, juce::Font::bold));
+        const juce::String title = m.isEffect() ? m.title() : shortTitle (m) + (m.classId == 0x01 ? "  (LFO and dynamics: links not shown)" : "");
+        g.drawText (title, rightX + 2, headerH + 76, rightW - 300, 30, juce::Justification::left);
+        if (m.isEffect() && ! m.values.empty())
         {
-            juce::Rectangle<int> bounds;
-            for (size_t i = 0; i < shownParams.size(); ++i)
-                if (shownParams[i].page == pageNumbers[pi])
-                    bounds = bounds.isEmpty() ? knobs[(int) i]->getBounds() : bounds.getUnion (knobs[(int) i]->getBounds());
-            const int col = (int) pi % cols;
-            auto card = juce::Rectangle<int> (col * (cardW + gap), bounds.getY() - 22, cardW, bounds.getHeight() + 26) + origin;
-            g.setColour (s400ui::card);
-            g.fillRoundedRectangle (card.toFloat(), 3.0f);
-            g.setColour (juce::Colours::black);
-            g.drawRoundedRectangle (card.toFloat(), 3.0f, 1.0f);
-            g.setColour (pageNumbers[pi] == lcdPage ? green : juce::Colour (0xff666666));
-            g.setFont (juce::FontOptions (9.5f));
-            g.drawText ("PAGE " + juce::String (pageNumbers[pi]), card.getX() + 8, card.getY() + 4, 100, 12, juce::Justification::left);
+            juce::String info = "Preset " + juce::String (proc.getValue (selectedModule, 1));
+            if (proc.getValue (selectedModule, 2) == 0xff) info << "   EDITED";
+            g.setColour (proc.getValue (selectedModule, 2) == 0xff ? amber : dim);
+            g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+            g.drawText (info, rightX + rightW - 300, headerH + 76, 210, 30, juce::Justification::right);
         }
-        g.restoreState();
     }
 
     // status line
     g.setColour (juce::Colour (0xff0f0f11));
     g.fillRect (0, getHeight() - statusH, getWidth(), statusH);
     g.setColour (proc.isInputOpen() && proc.isOutputOpen() ? green : amber);
-    g.fillEllipse (8.0f, (float) getHeight() - statusH / 2.0f - 4.0f, 8.0f, 8.0f);
+    g.fillEllipse (9.0f, (float) getHeight() - statusH / 2.0f - 4.0f, 8.0f, 8.0f);
 }
 
-void Studio400Editor::paintLcd (juce::Graphics& g, juce::Rectangle<float> r)
+void Studio400Editor::paintHeader (juce::Graphics& g)
 {
+    using namespace s400ui;
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff26262a), 0, 0, juce::Colour (0xff121214), 0, (float) headerH, false));
+    g.fillRect (0, 0, getWidth(), headerH);
+    g.setColour (juce::Colours::black);
+    g.fillRect (0, headerH - 2, getWidth(), 2);
+    g.setColour (juce::Colour (0xffe8e8e8));
+    g.setFont (juce::FontOptions (juce::Font::getDefaultSerifFontName(), 25.0f, juce::Font::italic));
+    g.drawText ("Quad 400", 22, 16, 140, 30, juce::Justification::left);
+    g.setColour (dim);
+    g.setFont (juce::FontOptions (10.0f));
+    g.drawText ("STUDIO 400 EDITOR", 24, 46, 140, 14, juce::Justification::left);
+
+    // LCD strip
+    const auto r = juce::Rectangle<float> (176.0f, 10.0f, (float) getWidth() - 176.0f - 222.0f, (float) headerH - 22.0f);
     g.setColour (juce::Colour (0xff050505));
-    g.fillRoundedRectangle (r.expanded (3.0f), 3.0f);
-    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff9fd6a8), r.getX(), r.getY(), lcd.darker (0.08f), r.getX(), r.getBottom(), false));
+    g.fillRoundedRectangle (r.expanded (3.0f), 4.0f);
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xffa4dcac), r.getX(), r.getY(), lcd.darker (0.08f), r.getX(), r.getBottom(), false));
     g.fillRect (r);
     g.setColour (lcdInk);
     const auto mono = juce::Font::getDefaultMonospacedFontName();
-
-    const auto& mods = proc.getModules();
     const int bank = proc.getProgramBank(), number = proc.getProgramNumber();
-    g.setFont (juce::FontOptions (mono, 38.0f, juce::Font::bold));
-    g.drawText (number >= 0 ? juce::String (number + 1) : juce::String ("---"), (int) r.getX() + 8, (int) r.getY() + 4, 80, 44, juce::Justification::left);
-    g.setFont (juce::FontOptions (mono, 8.0f, juce::Font::plain));
-    g.drawText (bank == 1 ? "FACTORY PRG" : bank == 0 ? "USER PRG" : "", (int) r.getX() + 10, (int) r.getY() + 50, 80, 10, juce::Justification::left);
+    const int x0 = (int) r.getX() + 10, y0 = (int) r.getY();
+    g.setFont (juce::FontOptions (mono, 34.0f, juce::Font::bold));
+    g.drawText (number >= 0 ? juce::String (number + 1) : juce::String ("--"), x0, y0 + 2, 84, 38, juce::Justification::left);
+    g.setFont (juce::FontOptions (mono, 9.5f, juce::Font::bold));
+    g.drawText (number < 0 ? "PROGRAM ?" : bank == 1 ? "FACTORY" : "USER", x0, y0 + 40, 84, 12, juce::Justification::left);
 
-    juce::String info = proc.getProgramName();
-    std::vector<Param> page;
-    if (! mods.empty())
-    {
-        for (const auto& p : paramsOf (selectedModule))
-            if (p.page == lcdPage) page.push_back (p);
-        // Top line: the module, as the unit shows "Fx:DualReverb"; the names go above each value.
-        info = "M" + juce::String (selectedModule + 1) + ":" + mods[(size_t) selectedModule].title();
-    }
-    g.setFont (juce::FontOptions (mono, 15.0f, juce::Font::bold));
-    g.drawText (info.isEmpty() ? juce::String ("Studio 400 editor") : info.substring (0, 24), (int) r.getX() + 92, (int) r.getY() + 6, 340, 20, juce::Justification::left);
+    juce::String name = proc.getProgramName();
+    if (number < 0)
+        name = proc.getModules().empty() ? "Not read yet: press GET" : "Program number unknown";
+    g.setFont (juce::FontOptions (mono, 19.0f, juce::Font::bold));
+    g.drawText (name.isNotEmpty() ? name : juce::String ("(name not read: press LOAD)"), x0 + 92, y0 + 4, (int) r.getWidth() - 300, 24,
+                juce::Justification::left);
 
-    for (int i = 0; i < 4; ++i)
-    {
-        const int x = (int) r.getX() + 92 + i * 84;
-        g.setFont (juce::FontOptions (mono, 9.0f, juce::Font::plain));
-        g.drawText (juce::String (i + 1), x, (int) r.getY() + 30, 20, 10, juce::Justification::left);
-        if (i < (int) page.size())
-            g.drawFittedText (page[(size_t) i].name, x + 10, (int) r.getY() + 28, 72, 12, juce::Justification::left, 1, 0.7f);
-        if (i < (int) page.size())
-        {
-            const int n = page[(size_t) i].number;
-            const auto& mm = mods[(size_t) selectedModule];
-            g.setFont (juce::FontOptions (mono, 19.0f, juce::Font::bold));
-            const auto t = mm.values.empty() ? juce::String ("--")
-                         : juce::String (s400::formatValue (proc.getKind (selectedModule, n), proc.getValue (selectedModule, n)));
-            g.drawText (t, x, (int) r.getY() + 42, 80, 24, juce::Justification::left);
-            if (lcdSlot == i + 1)
-                g.fillRect (x, (int) r.getY() + 66, 60, 2);
-        }
-    }
-
-    // page dots and routing matrix
-    g.setFont (juce::FontOptions (mono, 8.0f, juce::Font::plain));
-    g.drawText ("PAGE", (int) r.getX() + 10, (int) r.getBottom() - 16, 30, 10, juce::Justification::left);
-    const int pages = mods.empty() ? 0 : juce::jmin (10, pagesOf (selectedModule));
-    for (int i = 0; i < pages; ++i)
-    {
-        const auto box = juce::Rectangle<float> (r.getX() + 38 + i * 11.0f, r.getBottom() - 17, i == 9 ? 14.0f : 10.0f, 11);
-        if (i + 1 == lcdPage) { g.fillRect (box); g.setColour (lcd); }
-        g.drawText (juce::String (i + 1), box.toNearestInt(), juce::Justification::centred);
-        g.setColour (lcdInk);
-    }
-    int x = (int) r.getRight() - 12;
-    for (int i = (int) mods.size() - 1; i >= 0; --i)
-    {
-        const auto& m = mods[(size_t) i];
-        if (! m.isEffect()) continue;
-        const juce::String s = m.classId == 0x0d ? "F" : m.classId == 0x0c ? "H" : "4";
-        x -= 14;
-        auto box = juce::Rectangle<float> ((float) x, r.getBottom() - 18, 12, 12);
-        if (i == selectedModule) { g.fillRect (box); g.setColour (lcd); }
-        else g.drawRect (box, 1.2f);
-        g.drawText (s, box.toNearestInt(), juce::Justification::centred);
-        g.setColour (lcdInk);
-    }
-    g.drawText ("OUT", (int) r.getRight() - 30 + 4, (int) r.getBottom() - 30, 30, 10, juce::Justification::left);
-    g.drawText ("IN", x - 16, (int) r.getBottom() - 17, 14, 10, juce::Justification::left);
+    // last value touched
+    juce::String touched = "Turn a knob: its value shows here";
+    const auto& mods = proc.getModules();
+    if (touchedModule >= 0 && touchedModule < (int) mods.size())
+        touched = juce::String (touchedModule + 1) + " " + shortTitle (mods[(size_t) touchedModule]) + " > " + paramName (touchedModule, touchedParam)
+                  + "  " + juce::String (s400::formatValue (proc.getKind (touchedModule, touchedParam), proc.getValue (touchedModule, touchedParam)));
+    g.setFont (juce::FontOptions (mono, 14.0f, juce::Font::plain));
+    g.drawText (touched, x0 + 92, y0 + 30, (int) r.getWidth() - 300, 20, juce::Justification::left);
 
     // input levels
     const auto levels = proc.getInputLevels();
+    g.setFont (juce::FontOptions (mono, 9.5f, juce::Font::bold));
     for (int i = 0; i < 4; ++i)
     {
-        const auto bar = juce::Rectangle<float> (r.getX() + 160 + i * 40.0f, r.getBottom() - 14, 34, 5);
+        const float bx = r.getRight() - 190.0f, by = r.getY() + 8.0f + i * 11.0f;
+        g.drawText ("IN " + juce::String (i + 1), (int) bx, (int) by - 2, 34, 10, juce::Justification::left);
+        const auto bar = juce::Rectangle<float> (bx + 36.0f, by, 140.0f, 6.0f);
         g.drawRect (bar, 1.0f);
-        g.fillRect (bar.withWidth (34.0f * juce::jlimit (0, 100, levels[(size_t) i]) / 100.0f));
+        g.fillRect (bar.withWidth (140.0f * juce::jlimit (0, 100, levels[(size_t) i]) / 100.0f));
     }
 }
