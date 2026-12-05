@@ -647,6 +647,7 @@ void Studio400Processor::handle (const sx::Parsed& p, const juce::MemoryBlock& r
                 else
                     status ("The program loaded for this preset now has other effects: values not sent");
                 pendingRecall.clear();
+                get = Get::idle;
                 sendChangeMessage();
                 break;
             }
