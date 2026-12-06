@@ -167,6 +167,10 @@ private:
     double quietUntilMs = 0.0;
     void applyAutomation();
     void applySync();
+public:
+    bool bypassOn = false, compareOn = false;   // as pressed from the editor (presses on the panel are not seen)
+private:
+    uint8_t lastKey = 0;
     std::array<int, 16> syncDiv {};
     std::atomic<double> hostBpm { 0.0 };
     double lastSyncMs = 0.0;

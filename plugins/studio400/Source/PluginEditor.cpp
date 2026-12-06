@@ -415,7 +415,7 @@ Studio400Panel::Studio400Panel (Studio400Processor& p) : proc (p)
     setLookAndFeel (&lnf);
 
     bypassKey.onClick = [this] { proc.pressKey (s400::sysex::key::bypass); };
-    bypassKey.setTooltip ("Presses BYPASS on the unit");
+    bypassKey.setTooltip ("Presses BYPASS on the unit. Lit while the unit is in bypass (pressing it on the unit's panel is not seen here)");
     compareKey.onClick = [this] { proc.pressKey (s400::sysex::key::compare); };
     compareKey.setTooltip ("Presses PROGRAM on the unit: compare with the stored program");
     addAndMakeVisible (bypassKey);
@@ -676,6 +676,8 @@ void Studio400Panel::changeListenerCallback (juce::ChangeBroadcaster*)
     if (s.isNotEmpty())
         statusLabel.setText (s, juce::dontSendNotification);
     rebuild();   // after the status: it may report an FX Type change
+    bypassKey.setToggleState (proc.bypassOn, juce::dontSendNotification);
+    compareKey.setToggleState (proc.compareOn, juce::dontSendNotification);
     if (presets.isVisible()) presets.updateImportState();
     if (proc.getProgramNumber() >= 0)
     {

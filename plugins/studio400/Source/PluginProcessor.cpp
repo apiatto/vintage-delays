@@ -500,8 +500,14 @@ void Studio400Processor::requestUndo()
 
 void Studio400Processor::pressKey (uint8_t code)
 {
-    if (isOutputOpen())
-        queue (sx::keyScan (sysexChannel, code), false);
+    if (! isOutputOpen())
+        return;
+    queue (sx::keyScan (sysexChannel, code), false);
+    // The unit does not report its BYPASS/COMPARE state: follow the presses sent from here.
+    lastKey = code;
+    if (code == s400::sysex::key::bypass) bypassOn = ! bypassOn;
+    if (code == s400::sysex::key::compare) compareOn = ! compareOn;
+    sendChangeMessage();
 }
 
 juce::File Studio400Processor::getDataFolder() const
@@ -803,7 +809,14 @@ void Studio400Processor::handle (const sx::Parsed& p, const juce::MemoryBlock& r
 
         case K::keyAccepted:
             if (p.keyCode == 0)
+            {
                 status ("The unit refused a button press");
+                // Undo the state change of the refused press.
+                if (lastKey == s400::sysex::key::bypass) bypassOn = ! bypassOn;
+                if (lastKey == s400::sysex::key::compare) compareOn = ! compareOn;
+                lastKey = 0;
+                sendChangeMessage();
+            }
             break;
 
         default:
