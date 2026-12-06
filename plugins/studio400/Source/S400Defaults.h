@@ -67,7 +67,7 @@ inline std::vector<std::string> defaultsOf (int fxId)
         case 0x11: return list ("200msDecay, 200msGated, 400msDcyEx, 300msShelf, DrkGate400, 500msDecay, 500msGated, Reverse300, Reverse500, Peaking500");
         case 0x0f: return list ("WideSlap, LiveSlap, Springy, Stage, Voxy");
         case 0x52: return list ("LoThrsh, MedThrsh, HiThrsh, FastSwell, VolumSwell");
-        case 0x83: return list ("Light, Medium, Heavy");
+        case 0x53: return list ("Light, Medium, Heavy");
         default: break;
     }
     return {};
@@ -100,7 +100,7 @@ inline const char* shortFxName (int fxId)
     if (fxId >= 0x0a && fxId <= 0x0d) return "Rvb";
     if (fxId == 0x0f) return "Echo";
     if (fxId == 0x52) return "Gate";
-    if (fxId == 0x83) return "Comp";
+    if (fxId == 0x53) return "Comp";
     if (fxId >= 0x3f && fxId <= 0x46) return "EQ";
     if (fxId == 0x7d) return "Thru";
     if (fxId == 0x7e) return "Mute";
