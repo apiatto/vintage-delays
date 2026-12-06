@@ -150,7 +150,7 @@ private:
     void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage&) override;
     void send (const juce::MidiMessage&);
     enum Tag { tagNone, tagGet, tagSystem, tagBackup, tagWrite, numTags };
-    struct Out { jp::Bytes msg; jp::Address awaitFrom = 0; int awaitSize = 0; int tag = tagNone; };
+    struct Out { jp::Bytes msg; jp::Address awaitFrom = 0; int awaitSize = 0; int tag = tagNone; int tries = 0; };
     void queue (const jp::Bytes& msg);
     void queueRequest (jp::Address a, int size, int tag);
     void queueBlock (jp::Address a, const uint8_t* data, int size);
@@ -205,12 +205,14 @@ private:
     struct Backup
     {
         bool active = false;
-        int total = 0;
+        int total = 0, round = 0;
+        std::vector<Out> retry;   // requests without a valid answer, asked again at the end (queueLock)
         std::vector<jp::Bytes> messages;
     } backup;
 
     // Requests still out, by tag, and how many got no answer (queueLock).
     std::array<int, numTags> pending {}, failed {};
+    std::atomic<int> badMessages { 0 };   // Roland messages with a wrong checksum (bytes lost on the way)
 
     std::unique_ptr<jp::Library> library;
     juce::String librarySource;

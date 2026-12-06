@@ -6,6 +6,7 @@ namespace
 constexpr int senderIntervalMs = 2;
 constexpr double replyTimeoutMs = 1500.0;   // per request
 constexpr double quietAfterInputMs = 20.0;  // nothing goes out while the unit is still talking
+constexpr double afterAnswerMs = 150.0;     // the JP-8000 ignores a request sent ~40 ms after its answer
 constexpr int maxRun = 16;                  // bytes per live-edit DT1
 
 namespace StateIDs
@@ -578,11 +579,24 @@ void JpProcessor::queuePerformance (jp::Address base, const jp::Performance& p)
 void JpProcessor::finishRequest (bool answered)
 {
     awaiting = false;
+    if (! answered && current.tries < 1)
+    {
+        // Once more, right away, before giving up on it.
+        auto again = current;
+        ++again.tries;
+        outQueue.push_front (again);
+        current = {};
+        return;
+    }
     if (current.tag > tagNone)
     {
         --pending[(size_t) current.tag];
         if (! answered)
+        {
             ++failed[(size_t) current.tag];
+            if (current.tag == tagBackup)
+                backup.retry.push_back (current);
+        }
     }
     current = {};
 }
@@ -616,7 +630,7 @@ void JpProcessor::senderTick (double nowMs)
                 awaitFrom = next.awaitFrom;
                 awaitSize = next.awaitSize;
                 awaitHave.assign ((size_t) next.awaitSize, false);
-                current.tag = next.tag;
+                current = next;
                 awaitUntilMs = nowMs + (double) next.msg.size() * 0.32 + replyTimeoutMs;
             }
         }
@@ -844,8 +858,12 @@ void JpProcessor::requestBackup()
     }
     if (isBusy())
         return;
-    backup = {};
+    {
+        const juce::ScopedLock sl (queueLock);
+        backup = {};
+    }
     backup.active = true;
+    badMessages = 0;
     const auto m = getModel();
     // One request at a time, each waits for its answer.
     queueRequest (jp::systemAddr, jp::systemSize (m), tagBackup);
@@ -897,8 +915,11 @@ void JpProcessor::finishBackup()
         all.append (msg.data(), msg.size());
     file.replaceWithData (all.getData(), all.getSize());
     loadBank (file);
-    status ("Backup saved: " + file.getFileName() + " (" + juce::String (library->countPatches()) + " patches, "
-            + juce::String (library->countPerfs()) + " performances" + (fails > 0 ? ", " + juce::String (fails) + " requests unanswered)" : ")"));
+    juce::ignoreUnused (fails);
+    const int bad = badMessages.load();
+    status ("Backup saved: " + file.getFileName() + " (" + juce::String (library->countPatches()) + "/128 patches, "
+            + juce::String (library->countPerfs()) + "/64 performances"
+            + (bad > 0 ? ", " + juce::String (bad) + " damaged messages from the unit)" : ")"));
 }
 
 void JpProcessor::writePatch (int slot)
@@ -1262,6 +1283,12 @@ void JpProcessor::timerCallback()
         monitor (false, d, (int) raw.getSize());
         if (auto p = jp::parse (d, raw.getSize()))
             handle (*p, raw);
+        else if (raw.getSize() > 8 && d[1] == 0x41 && d[3] == 0x00 && d[4] == 0x06)
+        {
+            ++badMessages;
+            const juce::ScopedLock sl (monitorLock);
+            monitorLines.add ("         ^ DAMAGED: wrong checksum or length, ignored (" + juce::String ((int) raw.getSize()) + " bytes)");
+        }
     }
     for (const auto& c : ccs)
         handleCc (c[0], c[1], c[2]);
@@ -1273,8 +1300,25 @@ void JpProcessor::timerCallback()
         const juce::ScopedLock sl (queueLock);
         if (pending[tagBackup] == 0)
         {
-            const juce::ScopedUnlock ul (queueLock);
-            finishBackup();
+            if (! backup.retry.empty() && backup.round < 2)
+            {
+                // Ask again, one at a time, for what did not arrive intact.
+                ++backup.round;
+                const int n = (int) backup.retry.size();
+                for (auto& o : backup.retry)
+                {
+                    outQueue.push_back (o);
+                    ++pending[tagBackup];
+                }
+                backup.retry.clear();
+                const juce::ScopedUnlock ul (queueLock);
+                status ("Backup: asking again for " + juce::String (n) + " items that did not arrive intact");
+            }
+            else
+            {
+                const juce::ScopedUnlock ul (queueLock);
+                finishBackup();
+            }
         }
     }
     if (! systemKnown.load())
@@ -1325,7 +1369,7 @@ void JpProcessor::handle (const jp::Parsed& p, const juce::MemoryBlock& raw)
             if (std::all_of (awaitHave.begin(), awaitHave.end(), [] (bool b) { return b; }))
             {
                 finishRequest (true);
-                nextSendMs = juce::jmax (nextSendMs, now() + gapMs);
+                nextSendMs = juce::jmax (nextSendMs, now() + afterAnswerMs);
             }
         }
     }

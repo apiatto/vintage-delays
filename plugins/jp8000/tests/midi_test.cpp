@@ -3,6 +3,7 @@
 // is the pacing: one request at a time, a pause after every message, nothing echoed back.
 #include "../Source/PluginProcessor.h"
 #include <cstdio>
+#include <set>
 
 static int failures = 0, checks = 0;
 #define CHECK(cond) do { ++checks; if (! (cond)) { ++failures; std::printf ("FAIL line %d: %s\n", __LINE__, #cond); } } while (0)
@@ -98,21 +99,24 @@ int main()
     unit.patch[0] = makePatch ("SuperSaw Ld", 90);
     unit.patch[1] = makePatch ("Warm Pad", 30);
     feed (jp::dt1 (0x10, jp::tempPerf, unit.common.data(), 0x24));
-    tick (10);
-    CHECK (sent.size() == 1);   // the pause after an answer
-    tick (40);
+    tick (140);
+    CHECK (sent.size() == 1);   // the JP-8000 needs a long pause after its answer
+    tick (20);
     CHECK (sent.size() == 2 && sent[1] == jp::rq1 (0x10, jp::partAddr (jp::tempPerf, 0), 7));
     feed (jp::dt1 (0x10, jp::partAddr (jp::tempPerf, 0), unit.part[0].data(), 7));
-    tick (50);
+    tick (200);
     feed (jp::dt1 (0x10, jp::partAddr (jp::tempPerf, 1), unit.part[1].data(), 7));
-    tick (50);
+    tick (200);
     CHECK (sent.size() == 4 && sent[3] == jp::rq1 (0x10, jp::patchInPerfAddr (jp::tempPerf, 0), 239));
     CHECK (! proc.isSoundKnown());
+    // The Upper patch request gets no answer: it is sent once more.
+    tick (1700);
+    CHECK (sent.size() == 5 && sent[4] == sent[3]);
     feed (jp::dt1 (0x10, jp::patchInPerfAddr (jp::tempPerf, 0), unit.patch[0].data(), 239));
-    tick (100);
+    tick (200);
     feed (jp::dt1 (0x10, jp::patchInPerfAddr (jp::tempPerf, 1), unit.patch[1].data(), 239));
-    tick (50);
-    CHECK (sent.size() == 5);
+    tick (200);
+    CHECK (sent.size() == 6);
     CHECK (proc.isSoundKnown());
     CHECK (proc.getPerformanceName() == "Chariot Dual" && proc.getPatchName (0) == "SuperSaw Ld" && proc.getPatchName (1) == "Warm Pad");
     CHECK (get ("CutoffFrequency") == 90 && get ("Tempo") == 136 && get ("KeyMode") == 1);
@@ -199,10 +203,10 @@ int main()
     tick (1000);
     CHECK (sent.size() == 1);
     tick (700);
-    CHECK (sent.size() == 2);
-    tick (8000);
+    CHECK (sent.size() == 2 && sent[1] == sent[0]);   // asked once more
+    tick (20000);
     proc.applyIncomingForTest();
-    CHECK (sent.size() == 5 && ! proc.isBusy());
+    CHECK (sent.size() == 10 && ! proc.isBusy());
     CHECK (proc.getPatchName (0) == "SuperSaw Ld");   // the image was kept
 
     // WRITE a patch: the slot is read first, kept, then written and read back.
@@ -212,35 +216,39 @@ int main()
     CHECK (sent.size() == 1 && sent[0] == jp::rq1 (0x10, jp::userPatchAddr (2), 239));
     const auto old = makePatch ("Old Patch", 5);
     feed (jp::dt1 (0x10, jp::userPatchAddr (2), old.data(), 239));
-    tick (200);
+    tick (500);
     CHECK (tempFolder.getChildFile ("Before write").getNumberOfChildFiles (juce::File::findFiles) == 1);
     CHECK (sent.size() == 3 && sent[1] == jp::dt1 (0x10, jp::userPatchAddr (2), proc.getPerformance().patch[0].data(), 239)
            && sent[2] == jp::rq1 (0x10, jp::userPatchAddr (2), 239));
     feed (jp::dt1 (0x10, jp::userPatchAddr (2), proc.getPerformance().patch[0].data(), 239));
-    tick (50);
+    tick (200);
     CHECK (! proc.isBusy() && proc.takeStatus().startsWith ("Written and verified"));
     CHECK (proc.getLibrary().hasPatch (2) && jp::nameOf (proc.getLibrary().patches[2].data()) == "SuperSaw Ld");
     // A slot that does not answer is not written.
     sent.clear();
     proc.writePatch (3);
-    tick (3000);
+    tick (4000);
     proc.applyIncomingForTest();
-    CHECK (sent.size() == 1 && ! proc.isBusy());
+    CHECK (sent.size() == 2 && ! proc.isBusy());
 
     // BACKUP: system, 128 patches, 64 performances, one request at a time.
     sent.clear();
     proc.requestBackup();
-    int answered = 0;
-    for (int guard = 0; guard < 2000 && proc.isBusy(); ++guard)
+    int answered = 0, requests = 0;
+    std::set<int> lostOnce;   // patches 5 and 6 get no answer, patch 7 a damaged one, the first time
+    int lost8 = 0;            // patch 8: no answer twice, asked again at the end of the backup
+    for (int guard = 0; guard < 4000 && proc.isBusy(); ++guard)
     {
         const auto before = sent.size();
         tick (40);
+        proc.applyIncomingForTest();
         if (sent.size() == before)
             continue;
         CHECK (sent.size() == before + 1);
         auto p = jp::parse (sent.back().data(), sent.back().size());
         if (! p || p->command != 0x11)
             continue;
+        ++requests;
         const int size = (p->data[1] << 14) | (p->data[2] << 7) | p->data[3];
         std::vector<uint8_t> data ((size_t) size, 0);
         const auto l = jp::locate (p->address);
@@ -251,11 +259,23 @@ int main()
         }
         if (l.kind == jp::Location::perfCommon)
             jp::setName (data.data(), ("Perf " + juce::String (l.perf)).toStdString());
-        feed (jp::dt1 (0x10, p->address, data.data(), data.size()));
+        auto answer = jp::dt1 (0x10, p->address, data.data(), data.size());
+        if (l.kind == jp::Location::userPatch && l.index == 8 && lost8++ < 2)
+            continue;
+        if (l.kind == jp::Location::userPatch && l.index >= 5 && l.index <= 7 && lostOnce.insert (l.index).second)
+        {
+            if (l.index == 7)
+            {
+                answer.erase (answer.begin() + 100, answer.begin() + 164);   // 64 bytes lost on the cable
+                feed (answer);
+            }
+            continue;
+        }
+        feed (answer);
         ++answered;
     }
     proc.applyIncomingForTest();
-    CHECK (answered == 1 + 128 + 64 * 5);
+    CHECK (answered == 1 + 128 + 64 * 5 && requests == answered + 5 && lost8 == 3);
     CHECK (proc.getLibrary().countPatches() == 128 && proc.getLibrary().countPerfs() == 64);
     CHECK (jp::nameOf (proc.getLibrary().patches[127].data()) == "Bank 127");
     CHECK (tempFolder.getChildFile ("Backups").getNumberOfChildFiles (juce::File::findFiles) == 1);
