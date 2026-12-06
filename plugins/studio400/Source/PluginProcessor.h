@@ -167,6 +167,12 @@ private:
     double quietUntilMs = 0.0;
     void applyAutomation();
     void applySync();
+    struct Settle { int module, offset, width, value; double atMs; };
+    std::vector<Settle> settle;
+    static constexpr double settleMs = 400.0;
+public:
+    void resendSettled (double nowMs);
+private:
 public:
     bool bypassOn = false, compareOn = false;   // as pressed from the editor (presses on the panel are not seen)
 private:

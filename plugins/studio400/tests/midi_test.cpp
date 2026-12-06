@@ -225,6 +225,11 @@ int main()
             proc.setValue (2, 6, 512);
             for (int t = 0; t < 10; ++t) proc.runSenderTick (6.0e9 + t * 1000.0);
             CHECK (out.size() == 2 && out[0] == sx::setParam (1, 2, 7, 0x00) && out[1] == sx::setParam (1, 2, 6, 0x02));
+            // The final value goes out once more when the edit settles (the unit may drop a 18h while busy).
+            out.clear();
+            proc.resendSettled (juce::Time::getMillisecondCounterHiRes() + 1000.0);
+            for (int t = 0; t < 10; ++t) proc.runSenderTick (6.5e9 + t * 1000.0);
+            CHECK (out.size() == 2 && out[0] == sx::setParam (1, 2, 6, 0x02) && out[1] == sx::setParam (1, 2, 7, 0x00));
             // Same high byte: only the low byte is sent.
             out.clear();
             proc.setValue (2, 6, 520);

@@ -382,6 +382,17 @@ void Studio400Processor::setValue (int module, int parameter, int value)
     }
     else
         queue (sx::setParam (sysexChannel, module, offset, value));
+    // The unit sometimes drops a 18h that arrives while it is still busy with the previous one (6/12: a knob
+    // turned down to 0 % left FX Level at 9 on the unit). Send the final value once more when the edit settles.
+    if (! (m.isEffect() && (parameter == 1 || parameter == 2)))
+    {
+        const int width = mapped ? slots[(size_t) parameter].width : 1;
+        auto it = std::find_if (settle.begin(), settle.end(), [&] (const Settle& x) { return x.module == module && x.offset == offset; });
+        if (it == settle.end()) it = settle.insert (settle.end(), Settle { module, offset, width, value, 0.0 });
+        it->width = width;
+        it->value = value;
+        it->atMs = juce::Time::getMillisecondCounterHiRes() + settleMs;
+    }
     // A new effect type or default changes the module's whole parameter list: read it again.
     // The In Mode also changes the module's ID (06 = 0A/5A, 08 = 0A/5F, seen 5/12).
     // A new FX Type makes the unit load another effect ("Loading..."): wait longer before reading.
@@ -597,8 +608,28 @@ void Studio400Processor::handleIncomingMidiMessage (juce::MidiInput*, const juce
     incoming.emplace_back (m.getRawData(), (size_t) m.getRawDataSize());
 }
 
+void Studio400Processor::resendSettled (double nowMs)
+{
+    for (auto it = settle.begin(); it != settle.end();)
+    {
+        if (nowMs < it->atMs) { ++it; continue; }
+        if (isOutputOpen() && ! import.active)
+        {
+            if (it->width == 2)
+            {
+                queue (sx::setParam (sysexChannel, it->module, it->offset, (it->value >> 8) & 0xff), false);
+                queue (sx::setParam (sysexChannel, it->module, it->offset + 1, it->value & 0xff), false);
+            }
+            else
+                queue (sx::setParam (sysexChannel, it->module, it->offset, it->value));
+        }
+        it = settle.erase (it);
+    }
+}
+
 void Studio400Processor::timerCallback()
 {
+    resendSettled (juce::Time::getMillisecondCounterHiRes());
     std::vector<juce::MemoryBlock> batch;
     {
         const juce::ScopedLock sl (inLock);
