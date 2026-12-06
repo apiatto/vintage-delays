@@ -217,6 +217,21 @@ int main()
             CHECK (std::abs (proc.getAutoParameter (0)->get() - 1.0f) < 0.001f);
             proc.assignAuto (0, -1, -1);
             CHECK (proc.autoSlotOf (2, 6) == -1);
+            // Two-byte jumps never pass through a value over the delay maximum (the unit drops those):
+            // 255 (00 FF) -> 512 (02 00): high byte first would give 02 FF = 767 > 700, so low byte goes first.
+            proc.setValue (2, 6, 255);
+            for (int t = 0; t < 10; ++t) proc.runSenderTick (5.0e9 + t * 1000.0);
+            out.clear();
+            proc.setValue (2, 6, 512);
+            for (int t = 0; t < 10; ++t) proc.runSenderTick (6.0e9 + t * 1000.0);
+            CHECK (out.size() == 2 && out[0] == sx::setParam (1, 2, 7, 0x00) && out[1] == sx::setParam (1, 2, 6, 0x02));
+            // Same high byte: only the low byte is sent.
+            out.clear();
+            proc.setValue (2, 6, 520);
+            for (int t = 0; t < 10; ++t) proc.runSenderTick (7.0e9 + t * 1000.0);
+            CHECK (out.size() == 1 && out[0] == sx::setParam (1, 2, 7, 520 & 0xff));
+            proc.setValue (2, 6, 700);
+            for (int t = 0; t < 10; ++t) proc.runSenderTick (8.0e9 + t * 1000.0);
         }
         // Tempo sync: Delay Time of the Dual Dly (700 ms) follows the song tempo.
         {
@@ -233,6 +248,12 @@ int main()
             proc.applySyncForTest();
             CHECK (proc.getValue (2, 6) == 700);
             proc.setSyncDivision (2, 0);
+            // The last tempo is kept in the project, so sync works before Logic plays again.
+            juce::MemoryBlock mb;
+            proc.getStateInformation (mb);
+            proc.setHostBpmForTest (0.0);
+            proc.setStateInformation (mb.getData(), (int) mb.getSize());
+            CHECK (std::abs (proc.getHostBpm() - 90.0) < 0.01);
         }
     }
 

@@ -329,9 +329,11 @@ void Studio400Processor::setValue (int module, int parameter, int value)
     const auto slots = s400::layoutOf (fx, m.values.size());
     const bool mapped = fx != nullptr && parameter < (int) slots.size() && slots[(size_t) parameter].offset >= 0
                         && slots[(size_t) parameter].offset + slots[(size_t) parameter].width <= (int) m.values.size();
+    int oldValue = 0;
     if (mapped)
     {
-        if (getValue (module, parameter) == value)
+        oldValue = getValue (module, parameter);
+        if (oldValue == value)
             return;
         s400::writeParam (fx, m.values, parameter, value);
     }
@@ -352,8 +354,31 @@ void Studio400Processor::setValue (int module, int parameter, int value)
     const int offset = mapped ? slots[(size_t) parameter].offset : parameter;
     if (mapped && slots[(size_t) parameter].width == 2)
     {
-        queue (sx::setParam (sysexChannel, module, offset, (value >> 8) & 0xff));
-        queue (sx::setParam (sysexChannel, module, offset + 1, value & 0xff));
+        // The unit takes each byte at once, so the value in between (new high + old low, or old high + new low)
+        // must stay within the delay's range: a jump such as 135 -> 366 ms in a 370 ms delay sent high byte
+        // first passes through 391 ms and the unit drops it (seen 6/12 with Sync). Pick a safe order, or
+        // go through low byte 0, which is always safe.
+        const int hi = (value >> 8) & 0xff, lo = value & 0xff, oldHi = (oldValue >> 8) & 0xff, oldLo = oldValue & 0xff;
+        const bool highFirstOk = ((hi << 8) | oldLo) <= range.hi, lowFirstOk = ((oldHi << 8) | lo) <= range.hi;
+        auto byteMsg = [&] (int off, int v) { return sx::setParam (sysexChannel, module, off, v); };
+        if (hi == oldHi)
+            queue (byteMsg (offset + 1, lo));
+        else if (highFirstOk)
+        {
+            queue (byteMsg (offset, hi), false);
+            queue (byteMsg (offset + 1, lo), false);
+        }
+        else if (lowFirstOk)
+        {
+            queue (byteMsg (offset + 1, lo), false);
+            queue (byteMsg (offset, hi), false);
+        }
+        else
+        {
+            queue (byteMsg (offset + 1, 0), false);
+            queue (byteMsg (offset, hi), false);
+            queue (byteMsg (offset + 1, lo), false);
+        }
     }
     else
         queue (sx::setParam (sysexChannel, module, offset, value));
@@ -1177,6 +1202,7 @@ void Studio400Processor::getStateInformation (juce::MemoryBlock& dest)
         juce::StringArray s;
         for (auto d : syncDiv) s.add (juce::String (d));
         t.setProperty ("sync", s.joinIntoString (" "), nullptr);
+        if (hostBpm.load() > 0.0) t.setProperty ("bpm", hostBpm.load(), nullptr);
     }
     for (const auto& m : modules)
     {
@@ -1216,6 +1242,8 @@ void Studio400Processor::setStateInformation (const void* data, int size)
     {
         const auto s = juce::StringArray::fromTokens (t.getProperty ("sync").toString(), " ", "");
         for (int i = 0; i < s.size() && i < 16; ++i) syncDiv[(size_t) i] = juce::jlimit (0, numDivisions - 1, s[i].getIntValue());
+        const double bpm = t.getProperty ("bpm", 0.0);
+        if (bpm > 0.0 && hostBpm.load() <= 0.0) hostBpm = bpm;
     }
     quietUntilMs = juce::Time::getMillisecondCounterHiRes() + 1500.0;
     for (const auto& c : t)
