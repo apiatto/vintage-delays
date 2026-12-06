@@ -44,6 +44,20 @@ int main (int argc, char** argv)
     }
     int sent = 0;
     proc.setMidiOutputForTest ([&sent] (const juce::MidiMessage& m) { ++sent; std::printf ("SENT %s\n", juce::String::toHexString (m.getRawData(), m.getRawDataSize()).toRawUTF8()); });
+    if (juce::SystemStats::getEnvironmentVariable ("S4_SAMPLES", {}).isNotEmpty())
+    {
+        // Two sample presets for the PRESETS list: as read, and with every Dry Level at 0 (100% wet).
+        const auto folder = proc.getProgramsFolder().getChildFile ("Snapshot samples");
+        folder.createDirectory();
+        proc.saveProgramFile (folder.getChildFile ("U001 Sample as read.syx"));
+        const auto& mods = proc.getModules();
+        for (int m = 0; m < (int) mods.size(); ++m)
+            if (const auto* fx = mods[(size_t) m].fx())
+                for (int i = 0; i < fx->numParams; ++i)
+                    if (juce::String (fx->params[i].name).equalsIgnoreCase ("Dry Level"))
+                        proc.setValue (m, fx->params[i].number, 0);
+        proc.saveProgramFile (folder.getChildFile ("U002 Sample all wet.syx"));
+    }
     std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());
     if (const auto w = juce::SystemStats::getEnvironmentVariable ("S4_WIDTH", {}).getIntValue(); w > 0)
         editor->setSize (w, juce::roundToInt (w * 720.0 / 1180.0));   // check the scaled window

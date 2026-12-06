@@ -99,7 +99,10 @@ public:
 
     // Presets: the program files in the Programs folder. A name starting "U041 " or "F003 " says which
     // program of the unit it came from, so a preset with other effects can first load that program.
-    struct PresetInfo { juce::File file; juce::String name, effects; int bank = -1, number = -1; };
+    // families: bit 0 Reverb, 1 Delay, 2 Modulation, 3 Pitch, 4 EQ, 5 Dynamics (active effects only).
+    struct PresetInfo { juce::File file; juce::String name, effects, inOut; int bank = -1, number = -1;
+                        int families = 0; bool stereo = false, wet = false; };
+    static int familiesOf (const juce::String& fxName);
     std::vector<PresetInfo> listPresets() const;
     static void parseOrigin (const juce::String& fileName, int& bank, int& number, juce::String& name);
     juce::String suggestedPresetName() const;   // "U041 Mono Delay Triplet" when the program is known

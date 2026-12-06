@@ -68,6 +68,8 @@ private:
     juce::TextButton recallButton { "RECALL" }, finderButton { "SHOW IN FINDER" }, closeButton { "CLOSE" }, importButton { "IMPORT" }, userImport { "USER" }, factoryImport { "FACTORY" };
     juce::Slider fromBox, toBox;
     juce::Label importLabel;
+    // Filters: STEREO, 100% WET, then one per family (bit order of PresetInfo::families).
+    juce::OwnedArray<juce::TextButton> filters;
 };
 
 class Studio400Panel : public juce::Component,

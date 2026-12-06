@@ -854,6 +854,19 @@ void Studio400Processor::parseOrigin (const juce::String& fileName, int& bank, i
     }
 }
 
+int Studio400Processor::familiesOf (const juce::String& n)
+{
+    int f = 0;
+    if (n.containsIgnoreCase ("Reverb") || n.containsIgnoreCase ("Rvb") || n == "PreDelay") f |= 1;
+    if ((n.containsIgnoreCase ("Dly") || n.containsIgnoreCase ("Delay")) && n != "PreDelay") f |= 2;
+    if (n.containsIgnoreCase ("Cho") || n.containsIgnoreCase ("Flange") || n.containsIgnoreCase ("Phaser") || n.containsIgnoreCase ("Rotary")
+        || n.containsIgnoreCase ("Tremolo") || n.containsIgnoreCase ("Pan")) f |= 4;
+    if (n.containsIgnoreCase ("Pitch") || n.containsIgnoreCase ("Detune") || n.containsIgnoreCase ("Dtn") || n.containsIgnoreCase ("Harmony")) f |= 8;
+    if (n.containsIgnoreCase ("EQ")) f |= 16;
+    if (n.containsIgnoreCase ("Compressor") || n == "Noise Gate") f |= 32;
+    return f;
+}
+
 juce::String Studio400Processor::suggestedPresetName() const
 {
     auto name = programName.trim();
@@ -873,9 +886,37 @@ std::vector<Studio400Processor::PresetInfo> Studio400Processor::listPresets() co
         parseOrigin (f.getFileNameWithoutExtension(), info.bank, info.number, info.name);
         std::vector<ModuleState> mods;
         if (readProgramFile (f, mods))
+        {
+            int withDry = 0, dryZero = 0;
+            juce::String inName, outName;
             for (const auto& m : mods)
-                if (m.isEffect())
-                    info.effects << (info.effects.isEmpty() ? "" : " + ") << s400::shortFxName (m.effectId);
+            {
+                if (m.classId >= 0x07 && m.classId <= 0x0a && ! m.values.empty())
+                    inName = juce::String (s400::formatValue (s400::ValueKind::inMode, m.values[0])).fromFirstOccurrenceOf (" ", false, false);
+                if (m.classId >= 0x02 && m.classId <= 0x05 && ! m.values.empty())
+                    outName = juce::String (s400::formatValue (s400::ValueKind::outMode, m.values[0])).fromFirstOccurrenceOf (" ", false, false);
+                if (! m.isEffect())
+                    continue;
+                info.effects << (info.effects.isEmpty() ? "" : " + ") << s400::shortFxName (m.effectId);
+                const auto* fx = m.fx();
+                const bool on = ! m.values.empty() && m.values[0] != 0;
+                if (fx == nullptr || ! on || m.effectId == 0x7d || m.effectId == 0x7e)
+                    continue;
+                const juce::String fxName (fx->name);
+                info.families |= familiesOf (fxName);
+                if (fxName.startsWith ("St")) info.stereo = true;   // "Stereo ...", "St. ...", "StDual ..."
+                for (int i = 0; i < fx->numParams; ++i)
+                    if (juce::String (fx->params[i].name).equalsIgnoreCase ("Dry Level"))
+                    {
+                        ++withDry;
+                        if (s400::readParam (fx, m.values, fx->params[i].number) == 0) ++dryZero;
+                    }
+            }
+            if (outName.contains ("Stereo")) info.stereo = true;
+            info.wet = withDry > 0 && dryZero == withDry;   // every active effect with a Dry Level has it at 0%
+            if (inName.isNotEmpty() || outName.isNotEmpty())
+                info.inOut = "In " + inName + " / Out " + outName;
+        }
         out.push_back (info);
     }
     std::sort (out.begin(), out.end(), [] (const PresetInfo& a, const PresetInfo& b)

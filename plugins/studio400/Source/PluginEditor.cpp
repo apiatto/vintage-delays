@@ -254,6 +254,18 @@ PresetsPanel::PresetsPanel (Studio400Processor& p) : proc (p)
     importLabel.setFont (juce::FontOptions (12.5f));
     for (auto* c : std::initializer_list<juce::Component*> { &recallButton, &finderButton, &closeButton, &importButton, &importLabel })
         addAndMakeVisible (c);
+    const char* filterNames[] = { "STEREO", "100% WET", "REVERB", "DELAY", "MOD", "PITCH", "EQ", "DYN" };
+    const char* filterTips[] = { "Stereo effects or a stereo output mode", "Every active effect with Dry Level at 0% (for sends and aux returns)",
+                                 "Reverbs and PreDelay", "Delays", "Chorus, flanger, phaser, rotary, tremolo, autopan", "Pitch, detune, harmony",
+                                 "Graphic and parametric EQ", "Noise gate, compressor" };
+    for (int i = 0; i < 8; ++i)
+    {
+        auto* b = filters.add (new juce::TextButton (filterNames[i]));
+        b->setClickingTogglesState (true);
+        b->setTooltip (juce::String ("Show only: ") + filterTips[i]);
+        b->onClick = [this] { applyFilter(); };
+        addAndMakeVisible (b);
+    }
     updateImportState();
 }
 
@@ -267,9 +279,18 @@ void PresetsPanel::applyFilter()
 {
     const auto q = search.getText().trim();
     shown.clear();
+    int need = 0;
+    for (int i = 2; i < filters.size(); ++i)
+        if (filters[i]->getToggleState()) need |= 1 << (i - 2);
     for (const auto& p : all)
-        if (q.isEmpty() || p.name.containsIgnoreCase (q) || p.effects.containsIgnoreCase (q) || p.file.getParentDirectory().getFileName().containsIgnoreCase (q))
-            shown.push_back (p);
+    {
+        if (! (q.isEmpty() || p.name.containsIgnoreCase (q) || p.effects.containsIgnoreCase (q) || p.file.getParentDirectory().getFileName().containsIgnoreCase (q)))
+            continue;
+        if (filters[0]->getToggleState() && ! p.stereo) continue;
+        if (filters[1]->getToggleState() && ! p.wet) continue;
+        if ((p.families & need) != need) continue;   // every chosen family must be in the program
+        shown.push_back (p);
+    }
     list.updateContent();
     list.repaint();
 }
@@ -296,11 +317,36 @@ void PresetsPanel::paintListBoxItem (int row, juce::Graphics& g, int w, int h, b
     g.drawText (p.bank < 0 ? juce::String ("  -") : (p.bank == 0 ? "U" : "F") + juce::String (p.number + 1).paddedLeft ('0', 3), 8, 0, 50, h, juce::Justification::left);
     g.setColour (text);
     g.setFont (juce::FontOptions (14.0f));
-    g.drawText (p.name, 64, 0, w / 2 - 64, h, juce::Justification::left);
+    g.drawText (p.name, 64, 0, (int) (w * 0.30f) - 70, h, juce::Justification::left);
+    const int fxX = (int) (w * 0.30f), tagX = (int) (w * 0.56f), ioX = (int) (w * 0.80f);
     g.setColour (dim);
     g.setFont (juce::FontOptions (12.5f));
-    g.drawText (p.effects, w / 2, 0, w / 3, h, juce::Justification::left);
-    g.drawText (p.file.getParentDirectory().getFileName(), w / 2 + w / 3, 0, w / 6 - 8, h, juce::Justification::right);
+    g.drawText (p.effects, fxX, 0, tagX - fxX - 6, h, juce::Justification::left);
+    // Badges: family, stereo, 100% wet.
+    struct Tag { const char* text; juce::uint32 colour; };
+    std::vector<Tag> tags;
+    const Tag fam[] = { { "RVB", 0xff5b8fd9 }, { "DLY", 0xff4fb38a }, { "MOD", 0xffb07fd6 }, { "PITCH", 0xffd9a24f }, { "EQ", 0xff8f9aa6 }, { "DYN", 0xffd96b5b } };
+    for (int i = 0; i < 6; ++i)
+        if (p.families & (1 << i)) tags.push_back (fam[i]);
+    if (p.stereo) tags.push_back ({ "ST", 0xffe0e0e0 });
+    if (p.wet) tags.push_back ({ "WET", 0xff6fd3e8 });
+    float x = (float) tagX;
+    g.setFont (juce::FontOptions (10.5f, juce::Font::bold));
+    for (const auto& t : tags)
+    {
+        const float tw = juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), t.text) + 10.0f;
+        if (x + tw > ioX - 4) break;
+        const juce::Rectangle<float> b (x, h * 0.5f - 8.0f, tw, 16.0f);
+        g.setColour (juce::Colour (t.colour).withAlpha (0.18f));
+        g.fillRoundedRectangle (b, 3.0f);
+        g.setColour (juce::Colour (t.colour));
+        g.drawRoundedRectangle (b, 3.0f, 1.0f);
+        g.drawText (t.text, b, juce::Justification::centred);
+        x += tw + 4.0f;
+    }
+    g.setColour (dim);
+    g.setFont (juce::FontOptions (11.5f));
+    g.drawText (p.inOut.isNotEmpty() ? p.inOut : p.file.getParentDirectory().getFileName(), ioX, 0, w - ioX - 8, h, juce::Justification::right);
 }
 
 void PresetsPanel::listBoxItemDoubleClicked (int row, const juce::MouseEvent&)
@@ -340,6 +386,14 @@ void PresetsPanel::resized()
     top.removeFromRight (8);
     search.setBounds (top.removeFromRight (240));
     r.removeFromTop (28);
+    auto row = r.removeFromTop (26);
+    const int fw = (row.getWidth() - 7 * 6) / 8;
+    for (auto* b : filters)
+    {
+        b->setBounds (row.removeFromLeft (fw));
+        row.removeFromLeft (6);
+    }
+    r.removeFromTop (8);
     auto bottom = r.removeFromBottom (30);
     importButton.setBounds (bottom.removeFromRight (90));
     bottom.removeFromRight (8);
