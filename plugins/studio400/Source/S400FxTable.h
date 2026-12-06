@@ -123,7 +123,7 @@ inline constexpr FxType fxTypes[] = {
     { 0x11, "St Gated Reverb", fxp46, 14 },
     { 0x0f, "Room Echo", fxp47, 25 },
     { 0x52, "Noise Gate", fxp48, 11 },
-    { 0x83, "Compressor", fxp49, 10 },
+    { 0x53, "Compressor", fxp49, 10 },
     { 0x7d, "Thru", fxp50, 1 },
     { 0x7e, "Mute", fxp51, 1 },
 };
