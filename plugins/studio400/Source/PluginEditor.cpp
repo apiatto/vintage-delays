@@ -481,6 +481,42 @@ Studio400Panel::Studio400Panel (Studio400Processor& p) : proc (p)
         proc.setValue (selectedModule, 2, idx);
         statusLabel.setText ("Default " + defaultBox.getText() + " sent: reading the values back", juce::dontSendNotification);
     };
+    // FX Type codes found on the unit on 6/12 (slot 1 of a 4 x Mute program, 18h on parameter 1).
+    // Delay lengths depend on the slot size, so the delays are listed without them.
+    {
+        struct T { int code; const char* name; };
+        const std::pair<const char*, std::vector<T>> sections[] = {
+            { "EQ",        { { 0x00, "GEQ 8" }, { 0x01, "GEQ 15" }, { 0x02, "St GEQ 8" }, { 0x03, "St PEQ 3" }, { 0x04, "PEQ 6" }, { 0x05, "St PEQ 6" } } },
+            { "Modulation",{ { 0x06, "Dual Chorus" }, { 0x07, "Quad Chorus" }, { 0x08, "St Dual Chorus" }, { 0x09, "Dual Flange" }, { 0x0a, "Stereo Flange" },
+                             { 0x0b, "Dual Phaser" }, { 0x0c, "Stereo Phaser" }, { 0x0d, "Rotary Speaker" }, { 0x0e, "St Tremolo" }, { 0x0f, "AutoPanner" } } },
+            { "Pitch",     { { 0x10, "Dual Detune" }, { 0x11, "Quad Detune" }, { 0x12, "St Dual Detune" }, { 0x13, "Dual Pitch" }, { 0x14, "Quad Pitch" },
+                             { 0x15, "Stereo Pitch" }, { 0x16, "St Dual Pitch" } } },
+            { "Delay",     { { 0x17, "Delay" }, { 0x18, "Dual Delay" }, { 0x19, "Quad Delay" }, { 0x1a, "Stereo Delay" }, { 0x1b, "St Dual Delay" },
+                             { 0x1c, "Analog Delay" }, { 0x1d, "St Analog Delay" }, { 0x1e, "Chorus/Delay" }, { 0x1f, "Flange/Delay" } } },
+            { "Reverb",    { { 0x20, "PreDelay" }, { 0x21, "Reverb" }, { 0x22, "Dual Reverb" }, { 0x23, "St Dual Reverb" }, { 0x24, "Gated Reverb" } } },
+            { "Other",     { { 0x25, "Noise Gate" }, { 0x26, "Compressor (?)" }, { 0x27, "Mute" }, { 0x28, "Thru" } } } };
+        for (const auto& [title, items] : sections)
+        {
+            typeBox.addSectionHeading (title);
+            for (const auto& t : items)
+                typeBox.addItem (t.name, t.code + 1);
+        }
+    }
+    typeBox.onChange = [this]
+    {
+        const int code = typeBox.getSelectedId() - 1;
+        if (code < 0 || selectedModule < 0 || selectedModule >= (int) proc.getModules().size()) return;
+        if (proc.getValue (selectedModule, 1) == code) return;
+        // Changes the effect in this slot (edit buffer only); the unit loads it, then everything is read again.
+        pendingTypeModule = selectedModule;
+        pendingTypeValue = code;
+        pendingTypeMs = juce::Time::getMillisecondCounterHiRes();
+        proc.setValue (selectedModule, 1, code);
+        statusLabel.setText ("FX Type " + typeBox.getText() + " sent to slot " + juce::String (selectedModule + 1) + ": the unit loads it, then reading back",
+                             juce::dontSendNotification);
+    };
+    typeBox.setTooltip ("Effect in this slot (page 1, FX Type on the unit). Edit buffer only: STORE on the unit to keep it");
+    addAndMakeVisible (typeBox);
     defaultBox.setTooltip ("Library preset of this effect (page 1, Default on the unit). Custom = edited. Not stored on the unit");
     addAndMakeVisible (defaultBox);
     viewport.setViewedComponent (&groupArea, false);
@@ -566,11 +602,11 @@ void Studio400Panel::showAssignMenu (int module, int number)
 
 void Studio400Panel::changeListenerCallback (juce::ChangeBroadcaster*)
 {
-    rebuild();
-    if (presets.isVisible()) presets.updateImportState();
     const auto s = proc.takeStatus();
     if (s.isNotEmpty())
         statusLabel.setText (s, juce::dontSendNotification);
+    rebuild();   // after the status: it may report an FX Type change
+    if (presets.isVisible()) presets.updateImportState();
     if (proc.getProgramNumber() >= 0)
     {
         (proc.getProgramBank() == 1 ? factoryBank : userBank).setToggleState (true, juce::dontSendNotification);
@@ -586,6 +622,8 @@ void Studio400Panel::timerCallback()
     static int tick = 0;
     if (++tick % 30 == 0)
         refreshPorts();
+    if (pendingTypeModule >= 0 && tick % 5 == 0)
+        refreshValues();   // to report the FX Type change, or that the unit did not take it
 }
 
 void Studio400Panel::refreshPorts()
@@ -698,13 +736,38 @@ void Studio400Panel::refreshValues()
             knobs[(int) i]->set (shownParams[i].name, proc.getValue (selectedModule, n), proc.getKind (selectedModule, n),
                                  s400::maxDelayMs (m.fx()), proc.autoSlotOf (selectedModule, n));
         }
+        const int type = m.isEffect() && m.values.size() > 1 ? proc.getValue (selectedModule, 1) : -1;
+        typeBox.setVisible (m.isEffect() && type >= 0);
+        if (type >= 0 && typeBox.indexOfItemId (type + 1) >= 0) typeBox.setSelectedId (type + 1, juce::dontSendNotification);
+        else if (type >= 0) typeBox.setText ("Type " + juce::String::toHexString (type), juce::dontSendNotification);
+        if (pendingTypeModule >= 0)
+        {
+            const auto now = juce::Time::getMillisecondCounterHiRes();
+            if (pendingTypeModule < (int) mods.size() && now - pendingTypeMs > 1500.0
+                && proc.getValue (pendingTypeModule, 1) == pendingTypeValue && ! mods[(size_t) pendingTypeModule].values.empty()
+                && mods[(size_t) pendingTypeModule].title().isNotEmpty())
+            {
+                statusLabel.setText ("Slot " + juce::String (pendingTypeModule + 1) + " now: " + mods[(size_t) pendingTypeModule].title()
+                                         + " (edit buffer: STORE on the unit to keep it)", juce::dontSendNotification);
+                pendingTypeModule = -1;
+            }
+            else if (now - pendingTypeMs > 6000.0)
+            {
+                statusLabel.setText ("The unit did not take that effect in slot " + juce::String (pendingTypeModule + 1)
+                                         + " (maybe not enough DSP in this configuration): press GET", juce::dontSendNotification);
+                pendingTypeModule = -1;
+            }
+        }
         const int def = m.isEffect() && m.values.size() > 2 ? proc.getValue (selectedModule, 2) : -1;
         defaultBox.setVisible (m.isEffect() && defaultBox.getNumItems() > 0);
         if (def == 0xff) defaultBox.setText ("Custom", juce::dontSendNotification);
         else if (def >= 0) defaultBox.setSelectedId (def + 1, juce::dontSendNotification);
     }
     else
+    {
         defaultBox.setVisible (false);
+        typeBox.setVisible (false);
+    }
     for (int i = 0; i < moduleTabs.size(); ++i)
     {
         moduleTabs[i]->setToggleState (i == selectedModule, juce::dontSendNotification);
@@ -837,6 +900,7 @@ void Studio400Panel::resized()
     layoutModuleTabs();
     const int rightX = leftW + 12, rightW = W - leftW - 24;
     defaultBox.setBounds (rightX + rightW - 230, headerH + 76, 230, 30);
+    typeBox.setBounds (rightX, headerH + 76, 250, 30);
     viewport.setBounds (rightX, headerH + 116, rightW, getHeight() - headerH - statusH - 122);
     presets.setBounds (leftW, headerH, getWidth() - leftW, getHeight() - headerH - statusH);
 
@@ -917,7 +981,8 @@ void Studio400Panel::paint (juce::Graphics& g)
         g.setColour (text);
         g.setFont (juce::FontOptions (21.0f, juce::Font::bold));
         const juce::String title = m.isEffect() ? m.title() : shortTitle (m) + (m.classId == 0x01 ? "  (LFO and dynamics: links not shown)" : "");
-        g.drawText (title, rightX + 2, headerH + 76, rightW - 420, 30, juce::Justification::left);
+        if (! m.isEffect() || m.values.size() < 2)   // effects: the FX Type menu shows the name
+            g.drawText (title, rightX + 2, headerH + 76, rightW - 420, 30, juce::Justification::left);
         if (m.isEffect())
         {
             g.setColour (dim);
