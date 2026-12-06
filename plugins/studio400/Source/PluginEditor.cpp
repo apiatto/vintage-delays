@@ -174,7 +174,7 @@ void ParamKnob::mouseDown (const juce::MouseEvent& e)
 }
 
 //==============================================================================
-void Studio400Editor::GroupArea::paint (juce::Graphics& g)
+void Studio400Panel::GroupArea::paint (juce::Graphics& g)
 {
     for (const auto& c : cards)
     {
@@ -356,7 +356,7 @@ void PresetsPanel::resized()
     list.setBounds (r);
 }
 
-Studio400Editor::Studio400Editor (Studio400Processor& p) : AudioProcessorEditor (p), proc (p)
+Studio400Panel::Studio400Panel (Studio400Processor& p) : proc (p)
 {
     setLookAndFeel (&lnf);
 
@@ -494,14 +494,14 @@ Studio400Editor::Studio400Editor (Studio400Processor& p) : AudioProcessorEditor 
     startTimerHz (10);
 }
 
-Studio400Editor::~Studio400Editor()
+Studio400Panel::~Studio400Panel()
 {
     proc.removeChangeListener (this);
     setLookAndFeel (nullptr);
 }
 
 //==============================================================================
-std::vector<Studio400Editor::Param> Studio400Editor::paramsOf (int module) const
+std::vector<Studio400Panel::Param> Studio400Panel::paramsOf (int module) const
 {
     std::vector<Param> out;
     const auto& mods = proc.getModules();
@@ -524,14 +524,14 @@ std::vector<Studio400Editor::Param> Studio400Editor::paramsOf (int module) const
     return out;
 }
 
-juce::String Studio400Editor::paramName (int module, int number) const
+juce::String Studio400Panel::paramName (int module, int number) const
 {
     for (const auto& p : paramsOf (module))
         if (p.number == number) return p.name;
     return "P" + juce::String (number);
 }
 
-void Studio400Editor::selectModule (int m)
+void Studio400Panel::selectModule (int m)
 {
     selectedModule = m;
     lastLayoutSignature = -1;
@@ -539,7 +539,7 @@ void Studio400Editor::selectModule (int m)
     rebuild();
 }
 
-void Studio400Editor::showAssignMenu (int module, int number)
+void Studio400Panel::showAssignMenu (int module, int number)
 {
     juce::PopupMenu menu;
     menu.addSectionHeader ("Control from Logic: " + paramName (module, number));
@@ -564,7 +564,7 @@ void Studio400Editor::showAssignMenu (int module, int number)
     });
 }
 
-void Studio400Editor::changeListenerCallback (juce::ChangeBroadcaster*)
+void Studio400Panel::changeListenerCallback (juce::ChangeBroadcaster*)
 {
     rebuild();
     if (presets.isVisible()) presets.updateImportState();
@@ -579,7 +579,7 @@ void Studio400Editor::changeListenerCallback (juce::ChangeBroadcaster*)
     }
 }
 
-void Studio400Editor::timerCallback()
+void Studio400Panel::timerCallback()
 {
     if (proc.midiInActivity.exchange (false) || proc.midiOutActivity.exchange (false))
         repaint (0, getHeight() - statusH, 20, statusH);
@@ -588,7 +588,7 @@ void Studio400Editor::timerCallback()
         refreshPorts();
 }
 
-void Studio400Editor::refreshPorts()
+void Studio400Panel::refreshPorts()
 {
     const auto outs = juce::MidiOutput::getAvailableDevices();
     const auto ins = juce::MidiInput::getAvailableDevices();
@@ -614,7 +614,7 @@ void Studio400Editor::refreshPorts()
     inPort.setTooltip ("Port from the Studio 400 MIDI OUT (USB Uno IN)");
 }
 
-void Studio400Editor::rebuild()
+void Studio400Panel::rebuild()
 {
     const auto& mods = proc.getModules();
     if (selectedModule >= (int) mods.size())
@@ -685,7 +685,7 @@ void Studio400Editor::rebuild()
     refreshValues();
 }
 
-void Studio400Editor::refreshValues()
+void Studio400Panel::refreshValues()
 {
     const auto& mods = proc.getModules();
     const bool haveModule = ! mods.empty() && selectedModule < (int) mods.size();
@@ -737,7 +737,7 @@ void Studio400Editor::refreshValues()
     repaint();
 }
 
-juce::String Studio400Editor::routingText() const
+juce::String Studio400Panel::routingText() const
 {
     const auto& mods = proc.getModules();
     juce::String in, out;
@@ -764,7 +764,7 @@ juce::String Studio400Editor::routingText() const
 }
 
 //==============================================================================
-void Studio400Editor::layoutModuleTabs()
+void Studio400Panel::layoutModuleTabs()
 {
     if (moduleTabs.isEmpty())
         return;
@@ -790,7 +790,7 @@ void Studio400Editor::layoutModuleTabs()
     }
 }
 
-void Studio400Editor::resized()
+void Studio400Panel::resized()
 {
     const int W = getWidth();
     compareKey.setBounds (W - 204, 25, 92, 30);
@@ -876,7 +876,7 @@ void Studio400Editor::resized()
 }
 
 //==============================================================================
-void Studio400Editor::paint (juce::Graphics& g)
+void Studio400Panel::paint (juce::Graphics& g)
 {
     using namespace s400ui;
     g.fillAll (panel);
@@ -933,7 +933,7 @@ void Studio400Editor::paint (juce::Graphics& g)
     g.fillEllipse (9.0f, (float) getHeight() - statusH / 2.0f - 4.0f, 8.0f, 8.0f);
 }
 
-void Studio400Editor::paintHeader (juce::Graphics& g)
+void Studio400Panel::paintHeader (juce::Graphics& g)
 {
     using namespace s400ui;
     g.setGradientFill (juce::ColourGradient (juce::Colour (0xff26262a), 0, 0, juce::Colour (0xff121214), 0, (float) headerH, false));
@@ -1012,7 +1012,7 @@ namespace
     const Jacks outJacks[9] = { {1,0}, {3,0}, {3,0}, {3,1}, {7,2}, {15,0}, {15,1}, {15,5}, {15,5} };
 }
 
-void Studio400Editor::paintRouting (juce::Graphics& g, juce::Rectangle<float> r) const
+void Studio400Panel::paintRouting (juce::Graphics& g, juce::Rectangle<float> r) const
 {
     using namespace s400ui;
     const auto& mods = proc.getModules();
@@ -1066,4 +1066,29 @@ void Studio400Editor::paintRouting (juce::Graphics& g, juce::Rectangle<float> r)
         g.drawText (juce::String (i + 1) + ":" + s400::shortFxName (m.effectId), box.toNearestInt(), juce::Justification::centred);
         if (! on) g.drawLine (box.getX() + 2.0f, box.getCentreY(), box.getRight() - 2.0f, box.getCentreY(), 1.4f);
     }
+}
+
+//==============================================================================
+Studio400Editor::Studio400Editor (Studio400Processor& p) : AudioProcessorEditor (&p), panel (p)
+{
+    addAndMakeVisible (panel);
+    panel.setBounds (0, 0, Studio400Panel::designWidth, Studio400Panel::designHeight);
+    const double aspect = (double) Studio400Panel::designWidth / Studio400Panel::designHeight;
+    setResizable (true, true);
+    if (auto* c = getConstrainer())
+    {
+        c->setFixedAspectRatio (aspect);
+        c->setSizeLimits (800, juce::roundToInt (800 / aspect), 2400, juce::roundToInt (2400 / aspect));
+    }
+    const int w = juce::jlimit (800, 2400, p.getEditorWidth());
+    setSize (w, juce::roundToInt (w / aspect));
+}
+
+void Studio400Editor::paint (juce::Graphics& g) { g.fillAll (juce::Colours::black); }
+
+void Studio400Editor::resized()
+{
+    panel.setTransform (juce::AffineTransform::scale ((float) getWidth() / (float) Studio400Panel::designWidth));
+    if (auto* p = dynamic_cast<Studio400Processor*> (getAudioProcessor()))
+        p->setEditorWidth (getWidth());
 }

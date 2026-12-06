@@ -70,15 +70,15 @@ private:
     juce::Label importLabel;
 };
 
-class Studio400Editor : public juce::AudioProcessorEditor,
+class Studio400Panel : public juce::Component,
                         private juce::ChangeListener,
                         private juce::Timer
 {
 public:
     static constexpr int designWidth = 1180, designHeight = 720;
 
-    explicit Studio400Editor (Studio400Processor&);
-    ~Studio400Editor() override;
+    explicit Studio400Panel (Studio400Processor&);
+    ~Studio400Panel() override;
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -135,6 +135,21 @@ private:
     int selectedModule = 0;
     int touchedModule = -1, touchedParam = -1;
     int lastLayoutSignature = -1;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Studio400Panel)
+};
+
+// The plugin window: holds the panel at its design size and scales it, so the window can be resized
+// (corner drag, fixed proportions, width remembered), as in the D-10 and MKS-70 editors.
+class Studio400Editor : public juce::AudioProcessorEditor
+{
+public:
+    explicit Studio400Editor (Studio400Processor&);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+private:
+    Studio400Panel panel;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Studio400Editor)
 };

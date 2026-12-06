@@ -32,6 +32,9 @@ public:
     using AudioProcessor::processBlock;
 
     juce::AudioProcessorEditor* createEditor() override;
+    // Last width of the editor window, kept between sessions.
+    int getEditorWidth() { return appProperties.getUserSettings()->getIntValue ("editorWidth", 1180); }
+    void setEditorWidth (int w) { appProperties.getUserSettings()->setValue ("editorWidth", w); }
     bool hasEditor() const override { return true; }
 
     const juce::String getName() const override { return JucePlugin_Name; }

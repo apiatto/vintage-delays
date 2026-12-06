@@ -45,6 +45,8 @@ int main (int argc, char** argv)
     int sent = 0;
     proc.setMidiOutputForTest ([&sent] (const juce::MidiMessage& m) { ++sent; std::printf ("SENT %s\n", juce::String::toHexString (m.getRawData(), m.getRawDataSize()).toRawUTF8()); });
     std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());
+    if (const auto w = juce::SystemStats::getEnvironmentVariable ("S4_WIDTH", {}).getIntValue(); w > 0)
+        editor->setSize (w, juce::roundToInt (w * 720.0 / 1180.0));   // check the scaled window
     juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
     if (argc > 3)
     {
