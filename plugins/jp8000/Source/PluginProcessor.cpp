@@ -6,6 +6,8 @@ namespace
 constexpr int senderIntervalMs = 2;
 constexpr double replyTimeoutMs = 1500.0;   // per request
 constexpr double quietAfterInputMs = 20.0;  // nothing goes out while the unit is still talking
+constexpr double retryPauseMs = 500.0;     // before each request of a backup retry round
+constexpr int maxBackupRounds = 5;
 constexpr double afterAnswerMs = 150.0;     // the JP-8000 ignores a request sent ~40 ms after its answer
 constexpr int maxRun = 16;                  // bytes per live-edit DT1
 
@@ -622,6 +624,13 @@ void JpProcessor::senderTick (double nowMs)
         const juce::ScopedLock sl (queueLock);
         if (! outQueue.empty())
         {
+            if (outQueue.front().pauseMs > 0.0)
+            {
+                // A request asked again: give the unit a longer rest before it.
+                nextSendMs = nowMs + outQueue.front().pauseMs;
+                outQueue.front().pauseMs = 0.0;
+                return;
+            }
             next = std::move (outQueue.front());
             outQueue.pop_front();
             if (next.awaitSize > 0)
@@ -1300,15 +1309,34 @@ void JpProcessor::timerCallback()
         const juce::ScopedLock sl (queueLock);
         if (pending[tagBackup] == 0)
         {
-            if (! backup.retry.empty() && backup.round < 2)
+            if (! backup.retry.empty() && backup.round < maxBackupRounds)
             {
-                // Ask again, one at a time, for what did not arrive intact.
+                // Ask again, one at a time and after a rest, for what did not arrive intact. The
+                // JP-8000 skips about half of the patch requests whatever the pause, so from the
+                // second round on a patch is also asked for in two halves.
                 ++backup.round;
                 const int n = (int) backup.retry.size();
                 for (auto& o : backup.retry)
                 {
-                    outQueue.push_back (o);
-                    ++pending[tagBackup];
+                    const auto queueOne = [&] (jp::Address a, int size)
+                    {
+                        Out r;
+                        r.msg = jp::rq1 (device(), a, size);
+                        r.awaitFrom = a;
+                        r.awaitSize = size;
+                        r.tag = tagBackup;
+                        r.pauseMs = retryPauseMs;
+                        outQueue.push_back (std::move (r));
+                        ++pending[tagBackup];
+                    };
+                    if (backup.round >= 2 && o.awaitSize > 128)
+                    {
+                        const int half = o.awaitSize / 2;
+                        queueOne (o.awaitFrom, half);
+                        queueOne (jp::addOffset (o.awaitFrom, half), o.awaitSize - half);
+                    }
+                    else
+                        queueOne (o.awaitFrom, o.awaitSize);
                 }
                 backup.retry.clear();
                 const juce::ScopedUnlock ul (queueLock);

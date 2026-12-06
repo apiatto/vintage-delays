@@ -237,6 +237,7 @@ int main()
     int answered = 0, requests = 0;
     std::set<int> lostOnce;   // patches 5 and 6 get no answer, patch 7 a damaged one, the first time
     int lost8 = 0;            // patch 8: no answer twice, asked again at the end of the backup
+    int whole9 = 0, halves9 = 0;   // patch 9: never answers a whole-patch request, only the halves
     for (int guard = 0; guard < 4000 && proc.isBusy(); ++guard)
     {
         const auto before = sent.size();
@@ -255,13 +256,22 @@ int main()
         if (l.kind == jp::Location::userPatch)
         {
             auto pt = makePatch (("Bank " + juce::String (l.index)).toRawUTF8(), l.index);
-            std::copy (pt.begin(), pt.begin() + size, data.begin());
+            std::copy (pt.begin() + l.offset, pt.begin() + l.offset + size, data.begin());
         }
         if (l.kind == jp::Location::perfCommon)
             jp::setName (data.data(), ("Perf " + juce::String (l.perf)).toStdString());
         auto answer = jp::dt1 (0x10, p->address, data.data(), data.size());
         if (l.kind == jp::Location::userPatch && l.index == 8 && lost8++ < 2)
             continue;
+        if (l.kind == jp::Location::userPatch && l.index == 9)
+        {
+            if (size > 128)
+            {
+                ++whole9;
+                continue;
+            }
+            ++halves9;
+        }
         if (l.kind == jp::Location::userPatch && l.index >= 5 && l.index <= 7 && lostOnce.insert (l.index).second)
         {
             if (l.index == 7)
@@ -275,7 +285,8 @@ int main()
         ++answered;
     }
     proc.applyIncomingForTest();
-    CHECK (answered == 1 + 128 + 64 * 5 && requests == answered + 5 && lost8 == 3);
+    CHECK (answered == 1 + 128 + 64 * 5 + 1 && requests == answered + 5 + whole9 && lost8 == 3);
+    CHECK (whole9 == 4 && halves9 == 2);
     CHECK (proc.getLibrary().countPatches() == 128 && proc.getLibrary().countPerfs() == 64);
     CHECK (jp::nameOf (proc.getLibrary().patches[127].data()) == "Bank 127");
     CHECK (tempFolder.getChildFile ("Backups").getNumberOfChildFiles (juce::File::findFiles) == 1);

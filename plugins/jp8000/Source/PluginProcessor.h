@@ -150,7 +150,7 @@ private:
     void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage&) override;
     void send (const juce::MidiMessage&);
     enum Tag { tagNone, tagGet, tagSystem, tagBackup, tagWrite, numTags };
-    struct Out { jp::Bytes msg; jp::Address awaitFrom = 0; int awaitSize = 0; int tag = tagNone; int tries = 0; };
+    struct Out { jp::Bytes msg; jp::Address awaitFrom = 0; int awaitSize = 0; int tag = tagNone; int tries = 0; double pauseMs = 0.0; };
     void queue (const jp::Bytes& msg);
     void queueRequest (jp::Address a, int size, int tag);
     void queueBlock (jp::Address a, const uint8_t* data, int size);
