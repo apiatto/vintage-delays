@@ -569,6 +569,22 @@ Studio400Panel::Studio400Panel (Studio400Processor& p) : proc (p)
         statusLabel.setText ("FX Type " + typeBox.getText() + " sent to slot " + juce::String (selectedModule + 1) + ": the unit loads it, then reading back",
                              juce::dontSendNotification);
     };
+    for (int d = 0; d < Studio400Processor::numDivisions; ++d)
+        syncBox.addItem (d == 0 ? juce::String ("Sync off") : "Sync " + juce::String (Studio400Processor::divisions[d].name), d + 1);
+    syncBox.onChange = [this]
+    {
+        const int d = syncBox.getSelectedId() - 1;
+        if (d < 0) return;
+        proc.setSyncDivision (selectedModule, d);
+        const double bpm = proc.getHostBpm();
+        statusLabel.setText (d == 0 ? "Sync off: Delay Time is free again"
+                                    : bpm > 0.0 ? "Delay Time follows the song: " + juce::String (Studio400Processor::divisions[d].name) + " at " + juce::String (bpm, 1) + " BPM"
+                                                : "Sync set: Delay Time follows the song as soon as Logic plays or the track is selected",
+                             juce::dontSendNotification);
+        refreshValues();
+    };
+    syncBox.setTooltip ("Delay Time locked to the song tempo (dotted . and triplet T too). It follows tempo changes. Edit buffer only");
+    addAndMakeVisible (syncBox);
     typeBox.setTooltip ("Effect in this slot (page 1, FX Type on the unit). Edit buffer only: STORE on the unit to keep it");
     addAndMakeVisible (typeBox);
     defaultBox.setTooltip ("Library preset of this effect (page 1, Default on the unit). Custom = edited. Not stored on the unit");
@@ -790,6 +806,9 @@ void Studio400Panel::refreshValues()
             knobs[(int) i]->set (shownParams[i].name, proc.getValue (selectedModule, n), proc.getKind (selectedModule, n),
                                  s400::maxDelayMs (m.fx()), proc.autoSlotOf (selectedModule, n));
         }
+        const bool canSync = proc.delayTimeParam (selectedModule) >= 0;
+        syncBox.setVisible (canSync);
+        if (canSync) syncBox.setSelectedId (proc.getSyncDivision (selectedModule) + 1, juce::dontSendNotification);
         const int type = m.isEffect() && m.values.size() > 1 ? proc.getValue (selectedModule, 1) : -1;
         typeBox.setVisible (m.isEffect() && type >= 0);
         if (type >= 0 && typeBox.indexOfItemId (type + 1) >= 0) typeBox.setSelectedId (type + 1, juce::dontSendNotification);
@@ -821,6 +840,7 @@ void Studio400Panel::refreshValues()
     {
         defaultBox.setVisible (false);
         typeBox.setVisible (false);
+        syncBox.setVisible (false);
     }
     for (int i = 0; i < moduleTabs.size(); ++i)
     {
@@ -955,6 +975,7 @@ void Studio400Panel::resized()
     const int rightX = leftW + 12, rightW = W - leftW - 24;
     defaultBox.setBounds (rightX + rightW - 230, headerH + 76, 230, 30);
     typeBox.setBounds (rightX, headerH + 76, 250, 30);
+    syncBox.setBounds (rightX + 260, headerH + 76, 130, 30);
     viewport.setBounds (rightX, headerH + 116, rightW, getHeight() - headerH - statusH - 122);
     presets.setBounds (leftW, headerH, getWidth() - leftW, getHeight() - headerH - statusH);
 

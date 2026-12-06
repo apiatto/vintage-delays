@@ -218,6 +218,22 @@ int main()
             proc.assignAuto (0, -1, -1);
             CHECK (proc.autoSlotOf (2, 6) == -1);
         }
+        // Tempo sync: Delay Time of the Dual Dly (700 ms) follows the song tempo.
+        {
+            CHECK (proc.delayTimeParam (2) == 6 && proc.delayTimeParam (0) == -1);
+            proc.setHostBpmForTest (120.0);
+            proc.setSyncDivision (2, 6);   // 1/4
+            proc.applySyncForTest();
+            CHECK (proc.getValue (2, 6) == 500);
+            proc.setHostBpmForTest (90.0);
+            proc.setSyncDivision (2, 10);  // 1/8T at 90 BPM = 222 ms
+            proc.applySyncForTest();
+            CHECK (proc.getValue (2, 6) == 222);
+            proc.setSyncDivision (2, 3);   // 1/2 at 90 BPM = 1333 ms: longer than 700, held at 700
+            proc.applySyncForTest();
+            CHECK (proc.getValue (2, 6) == 700);
+            proc.setSyncDivision (2, 0);
+        }
     }
 
     std::printf ("%d checks, %d failures\n", checks, failures);

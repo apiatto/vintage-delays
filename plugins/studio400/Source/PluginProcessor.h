@@ -83,6 +83,17 @@ public:
     void setValue (int module, int parameter, int value);   // the copy here and, with a port open, the unit
     int getValue (int module, int parameter) const;
     s400::ValueKind getKind (int module, int parameter) const;         // by parameter number (Delay Time = two bytes)
+
+    // Tempo sync of Delay Time: the host's BPM and a note division per slot (0 = off).
+    struct Division { const char* name; double quarters; };
+    static constexpr int numDivisions = 15;
+    static const Division divisions[numDivisions];
+    int getSyncDivision (int module) const { return module >= 0 && module < 16 ? syncDiv[(size_t) module] : 0; }
+    void setSyncDivision (int module, int division);
+    int delayTimeParam (int module) const;   // parameter number of the slot's Delay Time, or -1
+    double getHostBpm() const { return hostBpm.load(); }
+    void setHostBpmForTest (double b) { hostBpm = b; }
+    void applySyncForTest() { lastSyncMs = 0.0; applySync(); }
     void requestGet();
     void selectProgram (int bank, int number);              // 1Fh, then the program's name (01h) and GET
     void requestUndo();                                     // 20h: the unit reloads the stored program
@@ -155,6 +166,11 @@ private:
     bool updatingAutoFromEditor = false, autoChanged = false, applyingAutomation = false;
     double quietUntilMs = 0.0;
     void applyAutomation();
+    void applySync();
+    std::array<int, 16> syncDiv {};
+    std::atomic<double> hostBpm { 0.0 };
+    double lastSyncMs = 0.0;
+    juce::String lastSyncWarning;
     void reflectInAuto (int module, int parameter);
     std::pair<int, int> rangeFor (int module, int parameter) const;
 

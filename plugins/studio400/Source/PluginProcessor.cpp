@@ -100,6 +100,68 @@ void Studio400Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
 {
     buffer.clear();
     midi.clear();
+    if (auto* ph = getPlayHead())
+        if (const auto pos = ph->getPosition())
+            if (const auto bpm = pos->getBpm(); bpm.hasValue() && *bpm > 0.0)
+                hostBpm = *bpm;
+}
+
+const Studio400Processor::Division Studio400Processor::divisions[Studio400Processor::numDivisions] = {
+    { "Off", 0.0 },
+    { "1/1", 4.0 }, { "1/2.", 3.0 }, { "1/2", 2.0 }, { "1/2T", 4.0 / 3.0 },
+    { "1/4.", 1.5 }, { "1/4", 1.0 }, { "1/4T", 2.0 / 3.0 },
+    { "1/8.", 0.75 }, { "1/8", 0.5 }, { "1/8T", 1.0 / 3.0 },
+    { "1/16.", 0.375 }, { "1/16", 0.25 }, { "1/16T", 1.0 / 6.0 }, { "1/32", 0.125 } };
+
+int Studio400Processor::delayTimeParam (int module) const
+{
+    if (module < 0 || module >= (int) modules.size()) return -1;
+    const auto* fx = modules[(size_t) module].fx();
+    if (fx == nullptr) return -1;
+    for (int i = 0; i < fx->numParams; ++i)
+        if (getKind (module, fx->params[i].number) == s400::ValueKind::ms16)
+            return fx->params[i].number;
+    return -1;
+}
+
+void Studio400Processor::setSyncDivision (int module, int division)
+{
+    if (module < 0 || module >= 16) return;
+    syncDiv[(size_t) module] = juce::jlimit (0, numDivisions - 1, division);
+    lastSyncMs = 0.0;
+    lastSyncWarning.clear();
+    applySync();
+    sendChangeMessage();
+}
+
+// Delay Time follows the song tempo: ms = 60000 / BPM x quarters. Sent only when it changes, at most every 150 ms.
+void Studio400Processor::applySync()
+{
+    const double bpm = hostBpm.load();
+    const auto now = juce::Time::getMillisecondCounterHiRes();
+    if (bpm <= 0.0 || import.active || now < quietUntilMs || now - lastSyncMs < 150.0)
+        return;
+    for (int m = 0; m < (int) modules.size() && m < 16; ++m)
+    {
+        const int d = syncDiv[(size_t) m];
+        const int p = delayTimeParam (m);
+        if (d <= 0 || p < 0) continue;
+        int ms = juce::roundToInt (60000.0 / bpm * divisions[d].quarters);
+        const int max = s400::maxDelayMs (modules[(size_t) m].fx());
+        if (max > 0 && ms > max)
+        {
+            const auto w = "Slot " + juce::String (m + 1) + ": " + divisions[d].name + " at " + juce::String (bpm, 1) + " BPM = " + juce::String (ms)
+                           + " ms, longer than this delay (" + juce::String (max) + " ms max): set to " + juce::String (max) + " ms. Choose a longer delay in FX Type";
+            if (w != lastSyncWarning) { lastSyncWarning = w; status (w); }
+            ms = max;
+        }
+        if (getValue (m, p) != ms)
+        {
+            setValue (m, p, ms);
+            lastSyncMs = now;
+            sendChangeMessage();
+        }
+    }
 }
 
 //==============================================================================
@@ -526,6 +588,7 @@ void Studio400Processor::timerCallback()
     }
 
     applyAutomation();
+    applySync();
 
     const auto now = juce::Time::getMillisecondCounterHiRes();
     if (regetAtMs > 0.0 && now >= regetAtMs)
@@ -1090,6 +1153,11 @@ void Studio400Processor::getStateInformation (juce::MemoryBlock& dest)
     t.setProperty ("number", programNumber, nullptr);
     t.setProperty ("name", programName, nullptr);
     t.setProperty ("known", programKnown, nullptr);
+    {
+        juce::StringArray s;
+        for (auto d : syncDiv) s.add (juce::String (d));
+        t.setProperty ("sync", s.joinIntoString (" "), nullptr);
+    }
     for (const auto& m : modules)
     {
         juce::ValueTree c ("Module");
@@ -1124,6 +1192,11 @@ void Studio400Processor::setStateInformation (const void* data, int size)
     programKnown = t.getProperty ("known", false);
     modules.clear();
     autoSlots = {};
+    syncDiv = {};
+    {
+        const auto s = juce::StringArray::fromTokens (t.getProperty ("sync").toString(), " ", "");
+        for (int i = 0; i < s.size() && i < 16; ++i) syncDiv[(size_t) i] = juce::jlimit (0, numDivisions - 1, s[i].getIntValue());
+    }
     quietUntilMs = juce::Time::getMillisecondCounterHiRes() + 1500.0;
     for (const auto& c : t)
     {

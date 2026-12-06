@@ -123,6 +123,7 @@ private:
     juce::OwnedArray<juce::TextButton> moduleTabs;
     juce::OwnedArray<juce::TextButton> onOffKeys;   // one per module tab; visible on effects only
     juce::ComboBox defaultBox;                       // the module's Default (library preset), parameter 2
+    juce::ComboBox syncBox;                          // tempo sync of the slot's Delay Time
     juce::ComboBox typeBox;                          // the module's FX Type (which effect is in the slot), parameter 1
     int pendingTypeModule = -1, pendingTypeValue = -1;
     double pendingTypeMs = 0.0;
