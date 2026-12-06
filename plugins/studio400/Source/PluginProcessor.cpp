@@ -360,8 +360,15 @@ void Studio400Processor::setValue (int module, int parameter, int value)
     // A new effect type or default changes the module's whole parameter list: read it again.
     // The In Mode also changes the module's ID (06 = 0A/5A, 08 = 0A/5F, seen 5/12).
     // A new FX Type makes the unit load another effect ("Loading..."): wait longer before reading.
-    if ((m.isEffect() && (parameter == 1 || parameter == 2)) || (m.classId >= 0x07 && m.classId <= 0x0a))
-        regetAtMs = juce::Time::getMillisecondCounterHiRes() + (parameter == 1 && m.isEffect() ? 1200.0 : 400.0);
+    if (m.isEffect() && parameter == 1)
+    {
+        // Like a LOAD: the unit shows "Loading..." and may ignore the first GET (seen 6/12), so ask again if needed.
+        loadPending = true;
+        loadTries = 0;
+        regetAtMs = juce::Time::getMillisecondCounterHiRes() + 1500.0;
+    }
+    else if ((m.isEffect() && parameter == 2) || (m.classId >= 0x07 && m.classId <= 0x0a))
+        regetAtMs = juce::Time::getMillisecondCounterHiRes() + 400.0;
 }
 
 int Studio400Processor::getValue (int module, int parameter) const
