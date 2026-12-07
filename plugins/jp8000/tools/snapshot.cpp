@@ -30,6 +30,21 @@ int main (int argc, char** argv)
             add (jp::dt1 (0x10, jp::userPerfAddr (n), perf.common.data(), jp::commonBytes8000));
         }
         tempData.getChildFile ("Backups").getChildFile ("Backup 2026-01-01 00-00-00.syx").replaceWithData (mb.getData(), mb.getSize());
+        // A soundset in the Banks folder, with the two-letter category prefixes.
+        {
+            const char* set[] = { "BA Acid Rubber", "LD Hoover Wars", "PD Glass Choir", "BA Sub Puncher", "LD Saw Sync", "AR Gate Pulse",
+                                  "PD Warm Strings", "FX Noise Riser", "KY Wurly Dream", "BA Moog Walker", "LD Trance Lead", "PD Space Pad" };
+            juce::MemoryBlock sb;
+            for (int n = 0; n < 64; ++n)
+            {
+                jp::Patch p {};
+                jp::setName (p.data(), (juce::String (set[n % 12]) + (n >= 12 ? " " + juce::String (n / 12 + 1) : juce::String())).toStdString());
+                const auto b = jp::dt1 (0x10, jp::userPatchAddr (n), p.data(), jp::patchBytes8000);
+                sb.append (b.data(), b.size());
+            }
+            tempData.getChildFile ("Banks/Soundsets").createDirectory();
+            tempData.getChildFile ("Banks/Soundsets/Trance Soundset A.syx").replaceWithData (sb.getData(), sb.getSize());
+        }
         tempData.getChildFile ("Patches").createDirectory();
         for (auto* n : { "My SuperSaw", "Dark Pad", "Hoover 2" })
             tempData.getChildFile ("Patches").getChildFile (juce::String (n) + ".syx").create();
@@ -77,6 +92,8 @@ int main (int argc, char** argv)
         proc.takeStatus();
     }
 
+    proc.loadBank (tempData.getChildFile ("Banks/Soundsets/Trance Soundset A.syx"), 1);
+    proc.takeStatus();
     std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());
     editor->setSize (width, juce::roundToInt (width * 1460.0 / 2772.0));
     if (page != "main")
@@ -85,13 +102,24 @@ int main (int argc, char** argv)
         auto* panel = editor->getChildComponent (0);
         for (auto* c : panel->getChildren())
             if (auto* tab = dynamic_cast<juce::Component*> (c))
-                if (tab->getBounds() == juce::Rectangle<int> (page == "browser" ? 330 : 506, 182, 200, 91))
+                if (tab->getBounds() == juce::Rectangle<int> (page != "utilities" ? 330 : 506, 182, 200, 91))
                 {
                     const auto pos = tab->getLocalBounds().getCentre().toFloat();
                     juce::MouseEvent e (juce::Desktop::getInstance().getMainMouseSource(), pos, {}, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
                                         tab, tab, juce::Time::getCurrentTime(), pos, juce::Time::getCurrentTime(), 1, false);
                     tab->mouseDown (e);
                 }
+    }
+    if (page == "search")
+    {
+        std::function<void (juce::Component&)> find = [&] (juce::Component& c)
+        {
+            if (auto* te = dynamic_cast<juce::TextEditor*> (&c); te != nullptr && te->getTextToShowWhenEmpty().contains ("search"))
+                te->setText ("bass", true);
+            for (auto* ch : c.getChildren())
+                find (*ch);
+        };
+        find (*editor);
     }
     for (int i = 0; i < 3; ++i)
     {

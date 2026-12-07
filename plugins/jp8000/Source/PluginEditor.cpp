@@ -485,206 +485,645 @@ struct ValueRow : Dragger
 //==============================================================================
 // BROWSER: the bank (last backup or a file), the presets, load / save.
 
-struct BrowserPage : juce::Component, private juce::Timer
+// Sound category from a name: the two-letter prefix of many soundsets (BA, LD, PD...) or a keyword.
+enum class Cat { all, bass, lead, pad, keys, arp, fx };
+const char* catName (Cat c)
+{
+    switch (c)
+    {
+        case Cat::all:  return "ALL";
+        case Cat::bass: return "BASS";
+        case Cat::lead: return "LEAD";
+        case Cat::pad:  return "PAD";
+        case Cat::keys: return "KEYS";
+        case Cat::arp:  return "ARP/SEQ";
+        case Cat::fx:   return "FX";
+    }
+    return "";
+}
+Cat categoryOf (const juce::String& rawName)
+{
+    const auto n = rawName.trim().toUpperCase();
+    const auto pre = n.upToFirstOccurrenceOf (" ", false, false).upToFirstOccurrenceOf (":", false, false);
+    if (pre.length() == 2)
+    {
+        for (auto* p : { "BA", "BS" }) if (pre == p) return Cat::bass;
+        for (auto* p : { "LD", "LE", "SL" }) if (pre == p) return Cat::lead;
+        for (auto* p : { "PD", "PA", "ST", "SR", "CH", "VX" }) if (pre == p) return Cat::pad;
+        for (auto* p : { "KY", "KB", "PN", "OR", "EP", "PL", "BL" }) if (pre == p) return Cat::keys;
+        for (auto* p : { "AR", "SQ", "SE", "RP" }) if (pre == p) return Cat::arp;
+        for (auto* p : { "FX", "SF", "HT" }) if (pre == p) return Cat::fx;
+    }
+    auto has = [&n] (std::initializer_list<const char*> words) { for (auto* w : words) if (n.contains (w)) return true; return false; };
+    if (has ({ "BASS", " BS", "303", "SUB " })) return Cat::bass;
+    if (has ({ "LEAD", "SOLO", " LD" })) return Cat::lead;
+    if (has ({ "PAD", "STRING", "STR ", "CHOIR", "VOX", "VOICE", "SPACE", "SWEEP PAD" })) return Cat::pad;
+    if (has ({ "PIANO", "ORGAN", "RHODES", "CLAV", "WURLY", "EP ", "KEYS", "BELL", "HARP", "BRASS", "PLUCK" })) return Cat::keys;
+    if (has ({ "ARP", "SEQ", "GATE", "PULS", "SYNC" })) return Cat::arp;
+    if (has ({ "FX", "SWEEP", "NOISE", "UFO", "ZAP", "DROP", "RISER", "HIT" })) return Cat::fx;
+    return Cat::all;   // unknown: shown only with ALL
+}
+
+struct BrowserPage : juce::Component, private juce::TextEditor::Listener
 {
     explicit BrowserPage (Ctx& c) : ctx (c)
     {
-        for (auto* t : { "LOAD BANK", "SAVE BANK", "BACKUP FROM JP", "LOAD PRESET", "SAVE PRESET", "PRESET FOLDER" })
+        setWantsKeyboardFocus (true);
+        for (auto* t : { "PATCHES", "PERFORMANCES" })
+            addAndMakeVisible (modes.add (new ActionButton (ctx, t)));
+        modes[0]->onClick = [this] { setPerf (false); };
+        modes[1]->onClick = [this] { setPerf (true); };
+        for (int i = 0; i <= (int) Cat::fx; ++i)
         {
-            auto* b = buttons.add (new ActionButton (ctx, t));
+            auto* b = chips.add (new ActionButton (ctx, catName ((Cat) i)));
+            b->onClick = [this, i] { category = (Cat) i; updateButtons(); repaint(); };
             addAndMakeVisible (b);
         }
-        buttons[0]->onClick = [this] { chooseFile (false, true); };
-        buttons[1]->onClick = [this] { chooseFile (true, true); };
-        buttons[2]->onClick = [this] { ctx.proc.requestBackup(); };
-        buttons[3]->onClick = [this] { chooseFile (false, false); };
-        buttons[4]->onClick = [this] { chooseFile (true, false); };
-        buttons[5]->onClick = [this]
+        for (auto* t : { "BACKUP FROM JP", "SAVE PRESET" })
+            addAndMakeVisible (tools.add (new ActionButton (ctx, t)));
+        tools[0]->onClick = [this] { ctx.proc.requestBackup(); };
+        tools[1]->onClick = [this] { savePreset(); };
+        for (int side = 0; side < 2; ++side)
         {
-            ctx.proc.getPresetFolder().createDirectory();
-            ctx.proc.getPresetFolder().startAsProcess();
-        };
-        startTimer (1500);
-        scanPresets();
+            auto* b = bankButtons.add (new ActionButton (ctx, {}));
+            b->onClick = [this, side] { bankMenu (side); };
+            addAndMakeVisible (b);
+            auto* s = saveButtons.add (new ActionButton (ctx, "SAVE BANK"));
+            s->onClick = [this, side] { saveBank (side); };
+            addAndMakeVisible (s);
+        }
+        search.setTextToShowWhenEmpty ("search all banks", juce::Colours::grey);
+        search.setFont (ctx.skin.font (22.0f));
+        search.setColour (juce::TextEditor::backgroundColourId, cellGrey);
+        search.setColour (juce::TextEditor::textColourId, juce::Colours::white);
+        search.setColour (juce::TextEditor::outlineColourId, juce::Colours::black);
+        search.setColour (juce::TextEditor::focusedOutlineColourId, orange);
+        search.setJustification (juce::Justification::centredLeft);
+        search.setIndents (12, 0);
+        search.addListener (this);
+        addAndMakeVisible (search);
+        updateButtons();
     }
 
     Ctx& ctx;
-    juce::OwnedArray<ActionButton> buttons;
-    juce::Array<juce::File> presets;
+    juce::OwnedArray<ActionButton> modes, chips, tools, bankButtons, saveButtons;
+    juce::TextEditor search;
     std::unique_ptr<juce::FileChooser> chooser;
-    int hover = -1;   // 0-127 patches, 200-263 performances, 400+ presets
+    bool perf = false;
+    Cat category = Cat::all;
 
-    void timerCallback() override { if (isShowing()) scanPresets(); }
-    void scanPresets()
+    // An item: a slot of the left (0) or right (1) bank, or a search result (2).
+    struct Item { int side = -1, index = -1; bool valid() const { return side >= 0; } bool operator== (const Item& o) const { return side == o.side && index == o.index; } };
+    Item hover, selected, pressed;
+    bool dragging = false;
+    juce::Point<int> dragPos;
+
+    // Every bank file in the folders of the menus, read once (and again when it changes), for the search.
+    struct Indexed { juce::File file; juce::Time modified; std::shared_ptr<jp::Library> lib; };
+    std::vector<Indexed> index;
+    struct Hit { int file, slot; juce::String name; };
+    std::vector<Hit> hits;
+
+    // ---- folders -------------------------------------------------------------------------
+    juce::File auraFolder() const
+    {
+        return juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("AURA Plugins/Roland JP-80x0 Editor/Patches");
+    }
+    std::vector<std::pair<juce::String, juce::File>> sourceFolders()
+    {
+        auto& p = ctx.proc;
+        std::vector<std::pair<juce::String, juce::File>> f { { "Backups", p.getDataFolder().getChildFile ("Backups") },
+                                                              { "Banks", p.getBankFolder() } };
+        if (auraFolder().isDirectory())
+            f.push_back ({ "AURA library (read only)", auraFolder() });
+        for (const auto& s : p.getExtraBankFolders())
+            f.push_back ({ juce::File (s).getFileName(), juce::File (s) });
+        return f;
+    }
+    static juce::Array<juce::File> bankFiles (const juce::File& folder, bool recursive)
     {
         juce::Array<juce::File> files;
-        ctx.proc.getPresetFolder().findChildFiles (files, juce::File::findFiles, false, "*.syx");
+        folder.findChildFiles (files, juce::File::findFiles, recursive, "*.syx;*.mid;*.SYX;*.MID");
         files.sort();
-        if (files != presets) { presets = files; repaint(); }
+        return files;
     }
 
-    juce::Rectangle<int> patchArea() const { return { 20, 120, 1440, getHeight() - 140 }; }
-    juce::Rectangle<int> perfArea() const { return { 1480, 120, 600, getHeight() - 140 }; }
-    juce::Rectangle<int> presetArea() const { return { 2100, 120, getWidth() - 2120, getHeight() - 140 }; }
-    juce::Rectangle<int> cell (int item) const
+    // ---- layout --------------------------------------------------------------------------
+    juce::Rectangle<int> pane (int side) const
     {
-        if (item >= 400)
-        {
-            auto a = presetArea().withTrimmedTop (44);
-            return { a.getX() + 8, a.getY() + (item - 400) * 40, a.getWidth() - 16, 38 };
-        }
-        const bool perf = item >= 200;
-        const int n = perf ? item - 200 : item;
-        auto a = (perf ? perfArea() : patchArea()).withTrimmedTop (44).reduced (8, 0);
-        const int cols = perf ? 4 : 8, rows = 16;
-        const int w = a.getWidth() / cols, h = juce::jmin (54, a.getHeight() / rows);
-        return { a.getX() + (n / rows) * w, a.getY() + (n % rows) * h, w - 6, h - 4 };
+        const int w = (getWidth() - 60) / 2;
+        return { 20 + side * (w + 20), 78, w, getHeight() - 94 };
     }
-    int itemAt (juce::Point<int> p) const
+    juce::Rectangle<int> grid (int side) const { return pane (side).withTrimmedTop (58).reduced (8, 4); }
+    int rows() const { return 32; }
+    int cols (int side) const { return side == 2 ? 2 : perf ? 2 : 4; }
+    int count (int side) const { return side == 2 ? (int) hits.size() : perf ? jp::userPerformances : jp::userPatches; }
+    bool showingResults() const { return search.getText().trim().isNotEmpty(); }
+    int paneOf (int side) const { return side == 2 ? 1 : side; }
+
+    juce::Rectangle<int> cell (Item it) const
     {
-        for (int i = 0; i < jp::userPatches; ++i) if (cell (i).contains (p)) return i;
-        for (int i = 0; i < jp::userPerformances; ++i) if (cell (200 + i).contains (p)) return 200 + i;
-        for (int i = 0; i < presets.size(); ++i) if (cell (400 + i).contains (p)) return 400 + i;
-        return -1;
+        const auto a = grid (paneOf (it.side));
+        const int c = cols (it.side), w = a.getWidth() / c, h = a.getHeight() / rows();
+        return { a.getX() + (it.index / rows()) * w, a.getY() + (it.index % rows()) * h, w - 6, h - 3 };
+    }
+    Item itemAt (juce::Point<int> p) const
+    {
+        for (int side : { 0, showingResults() ? 2 : 1 })
+        {
+            const auto a = grid (paneOf (side));
+            if (! a.contains (p))
+                continue;
+            const int c = cols (side), w = a.getWidth() / c, h = a.getHeight() / rows();
+            const int i = ((p.x - a.getX()) / w) * rows() + (p.y - a.getY()) / h;
+            if (i >= 0 && i < juce::jmin (count (side), c * rows()))
+                return { side, i };
+        }
+        return {};
     }
 
     void resized() override
     {
         int x = 20;
-        for (auto* b : buttons)
+        for (auto* b : modes) { b->setBounds (x, 18, 190, 44); x += 198; }
+        search.setBounds (x + 20, 18, 460, 44);
+        x += 500;
+        for (auto* b : chips)
         {
-            const int w = (int) juce::GlyphArrangement::getStringWidth (ctx.skin.font (18.0f).boldened(), b->text) + 36;
-            b->setBounds (x, 62, w, 40);
-            x += w + 12;
+            const int w = (int) juce::GlyphArrangement::getStringWidth (ctx.skin.font (18.0f).boldened(), b->text) + 30;
+            b->setBounds (x, 18, w, 44);
+            x += w + 8;
+        }
+        int r = getWidth() - 20;
+        for (int i = tools.size(); --i >= 0;)
+        {
+            const int w = (int) juce::GlyphArrangement::getStringWidth (ctx.skin.font (18.0f).boldened(), tools[i]->text) + 36;
+            tools[i]->setBounds (r - w, 18, w, 44);
+            r -= w + 10;
+        }
+        for (int side = 0; side < 2; ++side)
+        {
+            const auto p = pane (side);
+            saveButtons[side]->setBounds (p.getRight() - 170, p.getY() + 8, 160, 40);
+            bankButtons[side]->setBounds (p.getX() + 10, p.getY() + 8, p.getWidth() - 360, 40);
         }
     }
 
+    void updateButtons()
+    {
+        modes[0]->lit = ! perf;
+        modes[1]->lit = perf;
+        for (int i = 0; i < chips.size(); ++i)
+            chips[i]->lit = (int) category == i;
+        auto& p = ctx.proc;
+        for (int side = 0; side < 2; ++side)
+        {
+            const auto src = p.getLibrarySource (side);
+            bankButtons[side]->text = juce::String::fromUTF8 ("\xe2\x96\xbe  ") + (src.isEmpty() ? juce::String (side == 0 ? "no backup yet: BACKUP FROM JP" : "choose a bank") : src)
+                                    + (p.isLibraryModified (side) ? "  *" : "");
+            saveButtons[side]->lit = p.isLibraryModified (side);
+            bankButtons[side]->setVisible (side == 0 || ! showingResults());
+            saveButtons[side]->setVisible (side == 0 || ! showingResults());
+        }
+        for (auto* b : modes) b->repaint();
+        for (auto* b : chips) b->repaint();
+        for (auto* b : bankButtons) b->repaint();
+        for (auto* b : saveButtons) b->repaint();
+    }
+
+    // ---- data ----------------------------------------------------------------------------
+    const jp::Library* libraryOf (Item it) const
+    {
+        if (it.side == 2)
+            return it.index < (int) hits.size() ? index[(size_t) hits[(size_t) it.index].file].lib.get() : nullptr;
+        return &ctx.proc.getLibrary (it.side);
+    }
+    int slotOf (Item it) const { return it.side == 2 ? hits[(size_t) it.index].slot : it.index; }
+    bool has (Item it) const
+    {
+        const auto* l = libraryOf (it);
+        return l != nullptr && (perf ? l->hasPerf (slotOf (it)) : l->hasPatch (slotOf (it)));
+    }
+    juce::String nameOf (Item it) const
+    {
+        if (it.side == 2)
+            return hits[(size_t) it.index].name;
+        const auto* l = libraryOf (it);
+        return perf ? jp::nameOf (l->perfs[(size_t) it.index].common.data()) : jp::nameOf (l->patches[(size_t) it.index].data());
+    }
+    juce::String labelOf (Item it) const
+    {
+        const int s = slotOf (it);
+        return perf ? jp::perfLabel (s) : jp::patchLabel (s);
+    }
+    bool matches (Item it) const { return category == Cat::all || categoryOf (nameOf (it)) == category; }
+
+    void refreshIndex()
+    {
+        std::vector<Indexed> fresh;
+        for (const auto& [name, folder] : sourceFolders())
+            for (const auto& f : bankFiles (folder, true))
+            {
+                if (fresh.size() >= 600)
+                    break;
+                const auto t = f.getLastModificationTime();
+                auto old = std::find_if (index.begin(), index.end(), [&] (const Indexed& i) { return i.file == f && i.modified == t; });
+                if (old != index.end())
+                    fresh.push_back (*old);
+                else if (auto l = JpProcessor::readBank (f))
+                    fresh.push_back ({ f, t, std::shared_ptr<jp::Library> (std::move (l)) });
+            }
+        // The presets: one file each.
+        for (const auto& f : bankFiles (ctx.proc.getPresetFolder(), false))
+            if (auto l = JpProcessor::readBank (f))
+                fresh.push_back ({ f, f.getLastModificationTime(), std::shared_ptr<jp::Library> (std::move (l)) });
+        index = std::move (fresh);
+    }
+
+    void runSearch()
+    {
+        hits.clear();
+        const auto q = search.getText().trim();
+        // A category word ("bass", "pad"...) also finds the sounds of that category ("BA ...", "PD ...").
+        auto wordCat = Cat::all;
+        for (int i = 1; i <= (int) Cat::fx; ++i)
+            if (q.length() >= 2 && juce::String (catName ((Cat) i)).startsWithIgnoreCase (q))
+                wordCat = (Cat) i;
+        if (q.isNotEmpty())
+        {
+            refreshIndex();
+            for (int f = 0; f < (int) index.size(); ++f)
+            {
+                const auto& l = *index[(size_t) f].lib;
+                const int n = perf ? jp::userPerformances : jp::userPatches;
+                for (int s = 0; s < n; ++s)
+                {
+                    if (! (perf ? l.hasPerf (s) : l.hasPatch (s)))
+                        continue;
+                    const juce::String name = perf ? jp::nameOf (l.perfs[(size_t) s].common.data()) : jp::nameOf (l.patches[(size_t) s].data());
+                    const auto cat = categoryOf (name);
+                    if ((name.containsIgnoreCase (q) || (wordCat != Cat::all && cat == wordCat)) && (category == Cat::all || cat == category))
+                        hits.push_back ({ f, s, name });
+                }
+            }
+        }
+        if (selected.side == 2)
+            selected = {};
+        updateButtons();
+        repaint();
+    }
+    void textEditorTextChanged (juce::TextEditor&) override { runSearch(); }
+    void textEditorEscapeKeyPressed (juce::TextEditor&) override { search.clear(); runSearch(); grabKeyboardFocus(); }
+    void textEditorReturnKeyPressed (juce::TextEditor&) override { grabKeyboardFocus(); }
+
+    void setPerf (bool p)
+    {
+        perf = p;
+        selected = hover = {};
+        updateButtons();
+        runSearch();
+    }
+    void refresh() { updateButtons(); repaint(); }
+
+    // ---- drawing -------------------------------------------------------------------------
     void paint (juce::Graphics& g) override
     {
         drawSection (g, ctx, getLocalBounds(), {});
-        const auto& lib = ctx.proc.getLibrary();
-        g.setColour (orange);
-        g.setFont (ctx.skin.font (28.0f).boldened());
-        g.drawText ("BANK: " + (ctx.proc.getLibrarySource().isEmpty() ? juce::String ("none (press BACKUP or LOAD BANK)") : ctx.proc.getLibrarySource()),
-                    20, 14, 1400, 40, juce::Justification::centredLeft);
-        g.setFont (ctx.skin.font (20.0f));
-        g.setColour (juce::Colours::white.withAlpha (0.7f));
-        g.drawText ("Click: load into the part in edit (" + juce::String (ctx.proc.getEditPart() == 0 ? "UPPER" : "LOWER")
-                    + "), sent to the temporary area, never written. Right click: write here.",
-                    1100, 62, getWidth() - 1120, 40, juce::Justification::centredRight);
-
-        auto header = [&] (juce::Rectangle<int> r, const juce::String& t)
+        for (int side = 0; side < 2; ++side)
         {
+            const auto p = pane (side);
             g.setColour (juce::Colour (0xff1b1c1f));
-            g.fillRoundedRectangle (r.toFloat(), 8.0f);
+            g.fillRoundedRectangle (p.toFloat(), 8.0f);
+            g.setColour (side == 0 ? orange : juce::Colours::white.withAlpha (0.25f));
+            g.drawRoundedRectangle (p.toFloat().reduced (1.0f), 8.0f, side == 0 ? 2.0f : 1.0f);
+            g.setFont (ctx.skin.font (20.0f));
+            g.setColour (juce::Colours::white.withAlpha (0.6f));
+            const auto info = side == 0 ? juce::String ("JP-8000")
+                            : showingResults() ? juce::String()
+                            : juce::String ("SOURCE");
+            g.drawText (info, p.getRight() - 340, p.getY() + 8, 160, 40, juce::Justification::centred);
+        }
+        if (showingResults())
+        {
+            const auto p = pane (1);
             g.setColour (orange);
             g.setFont (ctx.skin.font (26.0f).boldened());
-            g.drawText (t, r.removeFromTop (44), juce::Justification::centred);
-        };
-        header (patchArea(), "PATCHES (" + juce::String (lib.countPatches()) + ")");
-        header (perfArea(), "PERFORMANCES (" + juce::String (lib.countPerfs()) + ")");
-        header (presetArea(), "PRESETS");
-
-        auto drawCell = [&] (int item, const juce::String& label, const juce::String& name, bool have)
+            g.drawText ("SEARCH \"" + search.getText().trim() + "\": " + juce::String ((int) hits.size()) + " found"
+                            + (hits.size() > 64 ? juce::String (" (first 64)") : juce::String()),
+                        p.getX() + 14, p.getY() + 8, p.getWidth() - 28, 40, juce::Justification::centredLeft);
+        }
+        for (int side : { 0, showingResults() ? 2 : 1 })
         {
-            auto r = cell (item);
-            g.setColour (item == hover ? juce::Colour (0xff3a3d44) : cellGrey);
-            g.fillRoundedRectangle (r.toFloat(), 4.0f);
-            g.setColour (orange);
-            g.setFont (ctx.skin.font (18.0f));
-            auto lr = r.removeFromLeft (label.isEmpty() ? 6 : 52);
-            g.drawText (label, lr, juce::Justification::centred);
-            g.setColour (have ? juce::Colours::white : juce::Colours::grey);
-            g.setFont (ctx.skin.font (20.0f));
-            g.drawFittedText (have ? name : juce::String ("-"), r.withTrimmedRight (4), juce::Justification::centredLeft, 1, 0.6f);
-        };
-        for (int n = 0; n < jp::userPatches; ++n)
-            drawCell (n, jp::patchLabel (n), jp::nameOf (lib.patches[(size_t) n].data()), lib.hasPatch (n));
-        for (int n = 0; n < jp::userPerformances; ++n)
-            drawCell (200 + n, jp::perfLabel (n), jp::nameOf (lib.perfs[(size_t) n].common.data()), lib.hasPerf (n));
-        for (int i = 0; i < presets.size() && cell (400 + i).getBottom() < presetArea().getBottom(); ++i)
-            drawCell (400 + i, {}, presets[i].getFileNameWithoutExtension(), true);
+            const int n = juce::jmin (count (side), cols (side) * rows());
+            for (int i = 0; i < n; ++i)
+                drawCell (g, { side, i });
+        }
+        if (dragging && pressed.valid())
+        {
+            const auto target = itemAt (dragPos);
+            if (target.valid() && target.side != 2)
+            {
+                g.setColour (orange);
+                g.drawRoundedRectangle (cell (target).toFloat().expanded (2.0f), 4.0f, 3.0f);
+            }
+            juce::Rectangle<int> r (dragPos.x + 12, dragPos.y - 18, 320, 36);
+            g.setColour (orange.withAlpha (0.9f));
+            g.fillRoundedRectangle (r.toFloat(), 6.0f);
+            g.setColour (juce::Colours::black);
+            g.setFont (ctx.skin.font (20.0f).boldened());
+            g.drawText (labelOf (pressed) + "  " + nameOf (pressed), r.reduced (10, 0), juce::Justification::centredLeft);
+        }
     }
 
+    void drawCell (juce::Graphics& g, Item it)
+    {
+        auto r = cell (it);
+        const bool have = has (it), match = have && matches (it);
+        g.setColour (it == selected ? juce::Colour (0xff6a3a10) : it == hover ? juce::Colour (0xff3a3d44) : cellGrey);
+        g.fillRoundedRectangle (r.toFloat(), 3.0f);
+        const float alpha = match ? 1.0f : 0.3f;
+        g.setColour (orange.withAlpha (alpha));
+        g.setFont (ctx.skin.font (17.0f));
+        g.drawText (labelOf (it), r.removeFromLeft (it.side == 2 ? 50 : 44), juce::Justification::centred);
+        if (it.side == 2)
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.45f * alpha));
+            g.setFont (ctx.skin.font (16.0f));
+            g.drawFittedText (index[(size_t) hits[(size_t) it.index].file].file.getFileNameWithoutExtension(),
+                              r.removeFromRight (r.getWidth() / 2).withTrimmedRight (6), juce::Justification::centredRight, 1, 0.7f);
+        }
+        g.setColour ((have ? juce::Colours::white : juce::Colours::grey).withAlpha (alpha));
+        g.setFont (ctx.skin.font (19.0f));
+        g.drawFittedText (have ? nameOf (it) : juce::String ("-"), r.withTrimmedRight (4), juce::Justification::centredLeft, 1, 0.7f);
+    }
+
+    // ---- mouse and keys ------------------------------------------------------------------
     void mouseMove (const juce::MouseEvent& e) override
     {
-        const int h = itemAt (e.getPosition());
-        if (h != hover) { hover = h; repaint(); }
+        const auto h = itemAt (e.getPosition());
+        if (! (h == hover)) { hover = h; repaint(); }
     }
-    void mouseExit (const juce::MouseEvent&) override { hover = -1; repaint(); }
+    void mouseExit (const juce::MouseEvent&) override { hover = {}; repaint(); }
 
     void mouseDown (const juce::MouseEvent& e) override
     {
-        const int item = itemAt (e.getPosition());
-        if (item < 0)
+        grabKeyboardFocus();
+        const auto it = itemAt (e.getPosition());
+        dragging = false;
+        pressed = {};
+        if (! it.valid())
             return;
-        auto& proc = ctx.proc;
-        if (e.mods.isPopupMenu() && item < 400)
+        if (e.mods.isPopupMenu())
         {
-            const bool perf = item >= 200;
-            const int n = perf ? item - 200 : item;
-            juce::PopupMenu m;
-            m.addItem (perf ? "Load this performance" : "Load into the part in edit", [&proc, perf, n]
-                       { perf ? proc.loadLibraryPerformance (n) : proc.loadLibraryPatch (n); });
-            m.addSeparator();
-            const auto what = perf ? "the performance in edit" : juce::String ("the patch in edit (") + (proc.getEditPart() == 0 ? "UPPER" : "LOWER") + ")";
-            const auto where = perf ? juce::String (jp::perfLabel (n)) : juce::String (jp::patchLabel (n));
-            m.addItem ("Write " + what + " to " + where + "...", [this, perf, n, what, where]
-            {
-                confirmWrite (perf, n, what, where);
-            });
-            m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition());
+            itemMenu (it);
             return;
         }
-        if (item >= 400)
-            proc.loadPreset (presets[item - 400]);
-        else if (item >= 200)
-            proc.loadLibraryPerformance (item - 200);
-        else
-            proc.loadLibraryPatch (item);
+        selected = it;
+        if (has (it))
+        {
+            pressed = it;
+            audition (it);
+        }
+        repaint();
+    }
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (! pressed.valid() || e.getDistanceFromDragStart() < 8)
+            return;
+        dragging = true;
+        dragPos = e.getPosition();
+        repaint();
+    }
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (dragging && pressed.valid())
+        {
+            const auto target = itemAt (e.getPosition());
+            if (target.valid() && target.side != 2 && ! (target == pressed))
+                copy (pressed, target);
+        }
+        dragging = false;
+        pressed = {};
+        repaint();
     }
 
-    void confirmWrite (bool perf, int n, const juce::String& what, const juce::String& where)
+    bool keyPressed (const juce::KeyPress& k) override
+    {
+        if (! selected.valid())
+            return false;
+        int d = 0;
+        if (k == juce::KeyPress::upKey) d = -1;
+        else if (k == juce::KeyPress::downKey) d = 1;
+        else if (k == juce::KeyPress::leftKey) d = -rows();
+        else if (k == juce::KeyPress::rightKey) d = rows();
+        else return false;
+        const int i = selected.index + d;
+        if (i < 0 || i >= juce::jmin (count (selected.side), cols (selected.side) * rows()))
+            return true;
+        selected.index = i;
+        if (has (selected))
+            audition (selected);
+        repaint();
+        return true;
+    }
+
+    void audition (Item it)
+    {
+        auto& p = ctx.proc;
+        const auto* l = libraryOf (it);
+        const int s = slotOf (it);
+        if (l == nullptr)
+            return;
+        const auto where = it.side == 2 ? index[(size_t) hits[(size_t) it.index].file].file.getFileNameWithoutExtension() + " " : juce::String();
+        if (perf)
+            p.loadPerformanceData (l->perfs[(size_t) s], l->perfHasPatch (s, 0), l->perfHasPatch (s, 1), where + jp::perfLabel (s));
+        else
+            p.loadPatchData (l->patches[(size_t) s], where + jp::patchLabel (s));
+    }
+
+    void copy (Item from, Item to)
+    {
+        const auto* l = libraryOf (from);
+        if (l == nullptr)
+            return;
+        if (perf)
+            ctx.proc.copyPerformance (*l, slotOf (from), to.side, to.index);
+        else
+            ctx.proc.copyPatch (*l, slotOf (from), to.side, to.index);
+        selected = to;
+        updateButtons();
+    }
+
+    void itemMenu (Item it)
+    {
+        auto& proc = ctx.proc;
+        juce::PopupMenu m;
+        if (has (it))
+            m.addItem (perf ? "Play this performance (temporary)" : juce::String ("Play in ") + (proc.getEditPart() == 0 ? "UPPER" : "LOWER") + " (temporary)",
+                       [this, it] { audition (it); });
+        if (has (it) && it.side != 0)
+            m.addItem ("Copy to the JP-8000 bank, same slot " + labelOf (it), [this, it] { copy (it, { 0, slotOf (it) }); });
+        if (it.side == 0)
+        {
+            m.addSeparator();
+            const auto where = perf ? juce::String (jp::perfLabel (it.index)) : juce::String (jp::patchLabel (it.index));
+            if (has (it))
+                m.addItem ("Write this " + juce::String (perf ? "performance" : "patch") + " into the JP-8000 at " + where + "...", [this, it, where]
+                {
+                    audition (it);
+                    confirmWrite (perf, it.index, juce::String (perf ? "performance " : "patch ") + nameOf (it), where);
+                });
+            const auto what = perf ? juce::String ("the performance in edit")
+                                   : juce::String ("the patch in edit (") + (proc.getEditPart() == 0 ? "UPPER" : "LOWER") + ")";
+            m.addItem ("Write " + what + " into the JP-8000 at " + where + "...", [this, it, what, where]
+            {
+                confirmWrite (perf, it.index, what, where);
+            });
+        }
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition());
+    }
+
+    void confirmWrite (bool p, int n, const juce::String& what, const juce::String& where)
     {
         auto& proc = ctx.proc;
         juce::NativeMessageBox::showOkCancelBox (juce::MessageBoxIconType::WarningIcon, "Write to the JP-8000",
             "Store " + what + " in user memory " + where + "?\nThe slot is read first and its old contents are kept in \"Before write\".",
-            this, juce::ModalCallbackFunction::create ([&proc, perf, n] (int r)
+            this, juce::ModalCallbackFunction::create ([&proc, p, n] (int r)
             {
                 if (r != 0)
-                    perf ? proc.writePerformance (n) : proc.writePatch (n);
+                    p ? proc.writePerformance (n) : proc.writePatch (n);
             }));
     }
 
-    void chooseFile (bool save, bool bank)
+    // ---- banks ---------------------------------------------------------------------------
+    void addFolderMenu (juce::PopupMenu& m, const juce::File& folder, int side, int depth)
     {
-        auto& proc = ctx.proc;
-        auto folder = bank ? proc.getBankFolder() : proc.getPresetFolder();
-        folder.createDirectory();
-        auto start = save ? folder.getChildFile (juce::File::createLegalFileName (bank ? "JP-8000 bank.syx"
-                                                                                       : proc.getPatchName (proc.getEditPart()).trim() + ".syx"))
-                          : folder;
-        chooser = std::make_unique<juce::FileChooser> (save ? (bank ? "Save the bank" : "Save the patch in edit") : (bank ? "Load a bank" : "Load a preset"),
-                                                       start, bank && ! save ? "*.syx;*.mid" : "*.syx");
-        const int chooserFlags = (save ? juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting
-                                : juce::FileBrowserComponent::openMode) | juce::FileBrowserComponent::canSelectFiles;
-        chooser->launchAsync (chooserFlags, [this, save, bank] (const juce::FileChooser& fc)
+        juce::Array<juce::File> dirs;
+        folder.findChildFiles (dirs, juce::File::findDirectories, false);
+        dirs.sort();
+        for (const auto& d : dirs)
         {
-            const auto f = fc.getResult();
-            if (f == juce::File())
-                return;
-            auto& p = ctx.proc;
-            if (save)
-            {
-                const auto out = f.withFileExtension (".syx");
-                const bool ok = bank ? p.saveBank (out) : p.savePreset (out);
-                ctx.lcd (ok ? "SAVED" : "NOT SAVED", out.getFileNameWithoutExtension(), 2500.0);
-            }
-            else
-                bank ? p.loadBank (f) : p.loadPreset (f);
-            scanPresets();
+            juce::PopupMenu sub;
+            if (depth < 4)
+                addFolderMenu (sub, d, side, depth + 1);
+            if (sub.getNumItems() > 0)
+                m.addSubMenu (d.getFileName(), sub);
+        }
+        auto files = bankFiles (folder, false);
+        if (folder.getFileName() == "Backups")
+            std::reverse (files.begin(), files.end());   // newest first
+        const auto current = ctx.proc.getLibraryFile (side);
+        for (const auto& f : files)
+            m.addItem (f.getFileNameWithoutExtension(), true, f == current, [this, f, side] { openBank (f, side); });
+    }
+
+    void bankMenu (int side)
+    {
+        juce::PopupMenu m;
+        for (const auto& [name, folder] : sourceFolders())
+        {
+            juce::PopupMenu sub;
+            addFolderMenu (sub, folder, side, 0);
+            m.addSubMenu (name, sub, sub.getNumItems() > 0);
+        }
+        m.addItem ("Presets (the single patches, one per slot)", [this, side]
+        {
+            if (askDiscard (side))
+                ctx.proc.loadPresetFolderAsBank (side);
+            updateButtons();
             repaint();
         });
+        m.addSeparator();
+        m.addItem ("Open a bank file...", [this, side] { chooseBank (side); });
+        m.addItem ("Add a folder to this menu...", [this] { addFolder(); });
+        if (! ctx.proc.getExtraBankFolders().isEmpty())
+            m.addItem ("Remove the added folders", [this] { ctx.proc.setExtraBankFolders ({}); });
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (bankButtons[side]));
+    }
+
+    bool askDiscard (int side)
+    {
+        if (! ctx.proc.isLibraryModified (side))
+            return true;
+        return juce::NativeMessageBox::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Bank changed",
+                                                        "The copies made into this bank are not saved. Open another bank anyway?", this, nullptr);
+    }
+
+    void openBank (const juce::File& f, int side)
+    {
+        if (askDiscard (side))
+            ctx.proc.loadBank (f, side);
+        selected = {};
+        updateButtons();
+        repaint();
+    }
+
+    void chooseBank (int side)
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Open a bank", ctx.proc.getBankFolder(), "*.syx;*.mid");
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                              [this, side] (const juce::FileChooser& fc)
+                              {
+                                  if (fc.getResult() != juce::File())
+                                      openBank (fc.getResult(), side);
+                              });
+    }
+
+    void addFolder()
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Add a folder of banks", juce::File::getSpecialLocation (juce::File::userHomeDirectory));
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                              [this] (const juce::FileChooser& fc)
+                              {
+                                  const auto d = fc.getResult();
+                                  if (! d.isDirectory())
+                                      return;
+                                  auto a = ctx.proc.getExtraBankFolders();
+                                  a.addIfNotAlreadyThere (d.getFullPathName());
+                                  ctx.proc.setExtraBankFolders (a);
+                              });
+    }
+
+    void saveBank (int side)
+    {
+        auto& p = ctx.proc;
+        p.getBankFolder().createDirectory();
+        auto name = p.getLibrarySource (side);
+        if (name.isEmpty() || name.startsWith ("Presets"))
+            name = "JP-8000 bank";
+        if (name.startsWith ("Backup "))
+            name = "JP-8000 " + name.substring (7);
+        chooser = std::make_unique<juce::FileChooser> ("Save the bank", p.getBankFolder().getChildFile (juce::File::createLegalFileName (name) + ".syx"), "*.syx");
+        chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
+                                  | juce::FileBrowserComponent::warnAboutOverwriting,
+                              [this, side] (const juce::FileChooser& fc)
+                              {
+                                  const auto f = fc.getResult();
+                                  if (f == juce::File())
+                                      return;
+                                  const auto out = f.withFileExtension (".syx");
+                                  const bool ok = ctx.proc.saveBank (out, side);
+                                  ctx.lcd (ok ? "BANK SAVED" : "NOT SAVED", out.getFileNameWithoutExtension(), 2500.0);
+                                  updateButtons();
+                              });
+    }
+
+    void savePreset()
+    {
+        auto& p = ctx.proc;
+        p.getPresetFolder().createDirectory();
+        chooser = std::make_unique<juce::FileChooser> ("Save the patch in edit",
+            p.getPresetFolder().getChildFile (juce::File::createLegalFileName (p.getPatchName (p.getEditPart()).trim()) + ".syx"), "*.syx");
+        chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
+                                  | juce::FileBrowserComponent::warnAboutOverwriting,
+                              [this] (const juce::FileChooser& fc)
+                              {
+                                  const auto f = fc.getResult();
+                                  if (f == juce::File())
+                                      return;
+                                  const auto out = f.withFileExtension (".syx");
+                                  ctx.lcd (ctx.proc.savePreset (out) ? "SAVED" : "NOT SAVED", out.getFileNameWithoutExtension(), 2500.0);
+                              });
     }
 };
 
@@ -1073,6 +1512,8 @@ public:
             tabs[t]->repaint();
         }
         browser->setVisible (i == 1);
+        if (i == 1)
+            browser->refresh();
         utilities->setVisible (i == 2);
         if (i == 2 && ! ctx.proc.isSystemKnown() && ctx.proc.isOutputOpen() && ctx.proc.isInputOpen())
             ctx.proc.requestSystem();
@@ -1148,8 +1589,11 @@ public:
             model->set (proc.getModel() == jp::Model::jp8000 ? "JP-8000" : "JP-8080");
         if (utilities->isVisible())
             utilities->refresh();
-        if (browser->isVisible())
-            browser->repaint();
+        if (browser->isVisible() && proc.getLibraryRevision() != browserRevision)
+        {
+            browserRevision = proc.getLibraryRevision();
+            browser->refresh();
+        }
         // Oscillator labels: only when a waveform changed.
         const int w1 = proc.getValue (JpProcessor::paramIndex ("Osc1Waveform"));
         const int w2 = proc.getValue (JpProcessor::paramIndex ("Osc2Waveform"));
@@ -1204,6 +1648,7 @@ private:
     bool perfMode = false;
     int page = 0;
     std::array<int, 2> waves { -1, -1 };
+    int browserRevision = -1;
     juce::Image background;
 
     void partButton (int part, juce::Rectangle<int> bounds)

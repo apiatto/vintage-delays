@@ -110,13 +110,27 @@ public:
     void writePatch (int slot);
     void writePerformance (int slot);
 
-    // Library: the bank on show in the browser (last backup, or a bank file).
-    const jp::Library& getLibrary() const { return *library; }
-    juce::String getLibrarySource() const { return librarySource; }
-    bool loadBank (const juce::File&);           // .syx or .mid
-    bool saveBank (const juce::File&) const;      // library as a .syx of user-memory DT1
-    void loadLibraryPatch (int n);                // into the part in edit (temporary area)
-    void loadLibraryPerformance (int n);          // into the temporary performance
+    // Libraries: the two banks on show in the browser. Side 0 = the JP-8000 (last backup, or a
+    // bank file), side 1 = any bank file, to compare and copy from.
+    const jp::Library& getLibrary (int side = 0) const { return *lib (side); }
+    juce::String getLibrarySource (int side = 0) const { return librarySource[(size_t) (side & 1)]; }
+    juce::File getLibraryFile (int side = 0) const { return libraryFile[(size_t) (side & 1)]; }
+    bool isLibraryModified (int side = 0) const { return libraryModified[(size_t) (side & 1)]; }
+    int getLibraryRevision() const { return libraryRevision.load(); }   // changes with any bank on show
+    static std::unique_ptr<jp::Library> readBank (const juce::File&);   // nullptr: nothing usable
+    bool loadBank (const juce::File&, int side = 0);    // .syx or .mid
+    bool loadPresetFolderAsBank (int side);             // the single-patch files, one per slot
+    bool saveBank (const juce::File&, int side = 0);    // a library as a .syx of user-memory DT1
+    void loadLibraryPatch (int n, int side = 0);         // into the part in edit (temporary area)
+    void loadLibraryPerformance (int n, int side = 0);   // into the temporary performance
+    void loadPatchData (const jp::Patch&, const juce::String& label);
+    void loadPerformanceData (const jp::Performance&, bool haveUpper, bool haveLower, const juce::String& label);
+    // Copies between the banks on show (in memory: SAVE BANK keeps them, WRITE sends them).
+    void copyPatch (const jp::Library& from, int n, int toSide, int to);
+    void copyPerformance (const jp::Library& from, int n, int toSide, int to);
+    // Extra folders shown in the bank menus (for instance another editor's library).
+    juce::StringArray getExtraBankFolders();
+    void setExtraBankFolders (const juce::StringArray&);
     bool savePreset (const juce::File&) const;    // the patch in edit, as DT1 to the temporary patch
     bool loadPreset (const juce::File&);          // a single patch into the part in edit
     juce::File getDataFolder() const;
@@ -176,7 +190,7 @@ private:
     jp::Address addressOf (int paramIdx, int part) const;
     void finishBackup();
     void continueWrite();
-    void setLibrary (std::unique_ptr<jp::Library>, const juce::String& source);
+    void setLibrary (std::unique_ptr<jp::Library>, const juce::String& source, const juce::File& file, int side);
 
     std::vector<std::atomic<float>*> values;   // one per jp::params entry
 
@@ -215,8 +229,12 @@ private:
     std::array<int, numTags> pending {}, failed {};
     std::atomic<int> badMessages { 0 };   // Roland messages with a wrong checksum (bytes lost on the way)
 
-    std::unique_ptr<jp::Library> library;
-    juce::String librarySource;
+    std::unique_ptr<jp::Library> library, libraryB;
+    std::array<juce::String, 2> librarySource;
+    std::array<juce::File, 2> libraryFile;
+    std::array<bool, 2> libraryModified { false, false };
+    std::atomic<int> libraryRevision { 0 };
+    jp::Library* lib (int side) const { return (side & 1) ? libraryB.get() : library.get(); }
 
     mutable juce::CriticalSection queueLock;
     std::deque<Out> outQueue;

@@ -127,7 +127,15 @@ JpProcessor::JpProcessor()
     lastSent = lastRead = image;
 
     library = std::make_unique<jp::Library>();
-    // The bank on show: the latest backup.
+    libraryB = std::make_unique<jp::Library>();
+    // The banks on show: the latest backup, and the last bank opened on the right.
+    {
+        const juce::File right (appProperties.getUserSettings()->getValue ("bankRight"));
+        if (right.getFileName() == "Patches" || right == getPresetFolder())
+            loadPresetFolderAsBank (1);
+        else if (right.existsAsFile())
+            loadBank (right, 1);
+    }
     juce::Array<juce::File> backups;
     getDataFolder().getChildFile ("Backups").findChildFiles (backups, juce::File::findFiles, false, "Backup *.syx");
     backups.sort();
@@ -1070,11 +1078,13 @@ void JpProcessor::checkWrite()
     {
         if (write.isPerf)
         {
+            ++libraryRevision;
             library->perfs[(size_t) write.slot] = write.perf;
             library->perfHave[(size_t) write.slot].assign ((size_t) jp::Library::perfImageBytes, true);
         }
         else
         {
+            ++libraryRevision;
             library->patches[(size_t) write.slot] = write.patch;
             library->patchHave[(size_t) write.slot].assign ((size_t) jp::patchBytes, true);
         }
@@ -1128,66 +1138,121 @@ std::vector<jp::Bytes> JpProcessor::readSysexFile (const juce::File& f)
     return messages;
 }
 
-void JpProcessor::setLibrary (std::unique_ptr<jp::Library> lib, const juce::String& source)
+void JpProcessor::setLibrary (std::unique_ptr<jp::Library> l, const juce::String& source, const juce::File& file, int side)
 {
-    library = std::move (lib);
-    librarySource = source;
+    side &= 1;
+    (side ? libraryB : library) = std::move (l);
+    librarySource[(size_t) side] = source;
+    libraryFile[(size_t) side] = file;
+    ++libraryRevision;
+    libraryModified[(size_t) side] = false;
+    if (side == 1 && appProperties.getUserSettings() != nullptr)
+        appProperties.getUserSettings()->setValue ("bankRight", file.getFullPathName());
     sendChangeMessage();
 }
 
-bool JpProcessor::loadBank (const juce::File& f)
+std::unique_ptr<jp::Library> JpProcessor::readBank (const juce::File& f)
 {
-    auto lib = std::make_unique<jp::Library>();
+    auto l = std::make_unique<jp::Library>();
     for (const auto& msg : readSysexFile (f))
         if (auto p = jp::parse (msg.data(), msg.size()))
-            lib->add (*p);
-    if (lib->countPatches() == 0 && lib->countPerfs() == 0 && ! lib->tempHasPatch (0))
+            l->add (*p);
+    if (l->countPatches() == 0 && l->countPerfs() == 0)
+    {
+        // A file with only a temporary sound (a single preset): show it as the first patch.
+        int part = l->tempHasPatch (0) ? 0 : l->tempHasPatch (1) ? 1 : -1;
+        if (part < 0)
+            return nullptr;
+        l->patches[0] = l->temp.patch[(size_t) part];
+        l->patchHave[0].assign ((size_t) jp::patchBytes, true);
+    }
+    return l;
+}
+
+bool JpProcessor::loadBank (const juce::File& f, int side)
+{
+    auto l = readBank (f);
+    if (l == nullptr)
     {
         status (f.getFileName() + ": no JP-8000 patch or performance in the file");
         return false;
     }
-    // A file with only a temporary sound (a single preset): show it as the first patch.
-    if (lib->countPatches() == 0 && lib->countPerfs() == 0)
-    {
-        lib->patches[0] = lib->temp.patch[0];
-        lib->patchHave[0].assign ((size_t) jp::patchBytes, true);
-    }
-    const int patches = lib->countPatches(), perfs = lib->countPerfs();
-    setLibrary (std::move (lib), f.getFileNameWithoutExtension());
+    const int patches = l->countPatches(), perfs = l->countPerfs();
+    setLibrary (std::move (l), f.getFileNameWithoutExtension(), f, side);
     status ("Bank " + f.getFileName() + ": " + juce::String (patches) + " patches, " + juce::String (perfs) + " performances");
     return true;
 }
 
-bool JpProcessor::saveBank (const juce::File& f) const
+bool JpProcessor::loadPresetFolderAsBank (int side)
+{
+    juce::Array<juce::File> files;
+    getPresetFolder().findChildFiles (files, juce::File::findFiles, false, "*.syx");
+    files.sort();
+    auto l = std::make_unique<jp::Library>();
+    int n = 0;
+    for (const auto& f : files)
+    {
+        if (n >= jp::userPatches)
+            break;
+        if (auto one = readBank (f))
+            for (int i = 0; i < jp::userPatches; ++i)
+                if (one->hasPatch (i))
+                {
+                    l->patches[(size_t) n] = one->patches[(size_t) i];
+                    l->patchHave[(size_t) n++].assign ((size_t) jp::patchBytes, true);
+                    break;
+                }
+    }
+    setLibrary (std::move (l), "Presets (" + juce::String (n) + " single patches)", getPresetFolder(), side);
+    return n > 0;
+}
+
+bool JpProcessor::saveBank (const juce::File& f, int side)
 {
     const auto m = getModel();
     const int dev = deviceIdCached.load() - 1;
+    const auto& L = *lib (side);
     juce::MemoryBlock all;
     auto add = [&all] (const jp::Bytes& b) { all.append (b.data(), b.size()); };
     for (int n = 0; n < jp::userPatches; ++n)
-        if (library->hasPatch (n))
-            add (jp::dt1 (dev, jp::userPatchAddr (n), library->patches[(size_t) n].data(), (size_t) jp::patchSize (m)));
+        if (L.hasPatch (n))
+            add (jp::dt1 (dev, jp::userPatchAddr (n), L.patches[(size_t) n].data(), (size_t) jp::patchSize (m)));
     for (int n = 0; n < jp::userPerformances; ++n)
-        if (library->hasPerf (n))
+        if (L.hasPerf (n))
         {
-            const auto& p = library->perfs[(size_t) n];
+            const auto& p = L.perfs[(size_t) n];
             const auto base = jp::userPerfAddr (n);
             add (jp::dt1 (dev, jp::commonAddr (base), p.common.data(), (size_t) jp::commonSize (m)));
             for (int part = 0; part < 2; ++part)
                 add (jp::dt1 (dev, jp::partAddr (base, part), p.part[(size_t) part].data(), (size_t) jp::partSize (m)));
             for (int part = 0; part < 2; ++part)
-                if (library->perfHasPatch (n, part))
+                if (L.perfHasPatch (n, part))
                     add (jp::dt1 (dev, jp::patchInPerfAddr (base, part), p.patch[(size_t) part].data(), (size_t) jp::patchSize (m)));
         }
-    return all.getSize() > 0 && f.replaceWithData (all.getData(), all.getSize());
+    if (all.getSize() == 0 || ! f.replaceWithData (all.getData(), all.getSize()))
+        return false;
+    side &= 1;
+    librarySource[(size_t) side] = f.getFileNameWithoutExtension();
+    libraryFile[(size_t) side] = f;
+    ++libraryRevision;
+    libraryModified[(size_t) side] = false;
+    if (side == 1)
+        appProperties.getUserSettings()->setValue ("bankRight", f.getFullPathName());
+    sendChangeMessage();
+    return true;
 }
 
-void JpProcessor::loadLibraryPatch (int n)
+void JpProcessor::loadLibraryPatch (int n, int side)
 {
-    if (n < 0 || n >= jp::userPatches || ! library->hasPatch (n))
+    const auto& L = *lib (side);
+    if (n < 0 || n >= jp::userPatches || ! L.hasPatch (n))
         return;
+    loadPatchData (L.patches[(size_t) n], jp::patchLabel (n));
+}
+
+void JpProcessor::loadPatchData (const jp::Patch& patch, const juce::String& label)
+{
     const int part = editPart.load();
-    const auto patch = library->patches[(size_t) n];
     {
         const juce::SpinLock::ScopedLockType lock (imageLock);
         image.patch[(size_t) part] = patch;
@@ -1197,19 +1262,25 @@ void JpProcessor::loadLibraryPatch (int n)
     if (soundKnown.load() && isOutputOpen())
         queueBlock (jp::patchInPerfAddr (jp::tempPerf, part), patch.data(), jp::patchSize (getModel()));
     applyImage();
-    status (juce::String (jp::patchLabel (n)) + " " + jp::nameOf (patch.data()) + (soundKnown.load() ? " sent to " : " loaded in ")
+    status (label + " " + jp::nameOf (patch.data()) + (soundKnown.load() ? " sent to " : " loaded in ")
             + (part == 0 ? "Upper" : "Lower") + (soundKnown.load() ? " (not written)" : ": SEND plays it"));
 }
 
-void JpProcessor::loadLibraryPerformance (int n)
+void JpProcessor::loadLibraryPerformance (int n, int side)
 {
-    if (n < 0 || n >= jp::userPerformances || ! library->hasPerf (n))
+    const auto& L = *lib (side);
+    if (n < 0 || n >= jp::userPerformances || ! L.hasPerf (n))
         return;
-    auto p = library->perfs[(size_t) n];
+    loadPerformanceData (L.perfs[(size_t) n], L.perfHasPatch (n, 0), L.perfHasPatch (n, 1), "Performance " + juce::String (jp::perfLabel (n)));
+}
+
+void JpProcessor::loadPerformanceData (const jp::Performance& perf, bool haveUpper, bool haveLower, const juce::String& label)
+{
+    auto p = perf;
     {
         const juce::SpinLock::ScopedLockType lock (imageLock);
         for (int part = 0; part < 2; ++part)
-            if (! library->perfHasPatch (n, part))
+            if (! (part == 0 ? haveUpper : haveLower))
                 p.patch[(size_t) part] = image.patch[(size_t) part];
         image = p;
         if (soundKnown.load())
@@ -1218,8 +1289,51 @@ void JpProcessor::loadLibraryPerformance (int n)
     if (soundKnown.load() && isOutputOpen())
         queuePerformance (jp::tempPerf, p);
     applyImage();
-    status ("Performance " + juce::String (jp::perfLabel (n)) + " " + jp::nameOf (p.common.data())
-            + (soundKnown.load() ? " sent (not written)" : " loaded: SEND plays it"));
+    status (label + " " + jp::nameOf (p.common.data()) + (soundKnown.load() ? " sent (not written)" : " loaded: SEND plays it"));
+}
+
+void JpProcessor::copyPatch (const jp::Library& from, int n, int toSide, int to)
+{
+    if (n < 0 || n >= jp::userPatches || to < 0 || to >= jp::userPatches || ! from.hasPatch (n))
+        return;
+    const auto patch = from.patches[(size_t) n];   // from may be the destination
+    const auto have = from.patchHave[(size_t) n];
+    auto& L = *lib (toSide);
+    L.patches[(size_t) to] = patch;
+    L.patchHave[(size_t) to] = have;
+    ++libraryRevision;
+    libraryModified[(size_t) (toSide & 1)] = true;
+    status (jp::nameOf (patch.data()) + " copied to " + jp::patchLabel (to) + ": SAVE BANK keeps it, WRITE stores it in the JP");
+    sendChangeMessage();
+}
+
+void JpProcessor::copyPerformance (const jp::Library& from, int n, int toSide, int to)
+{
+    if (n < 0 || n >= jp::userPerformances || to < 0 || to >= jp::userPerformances || ! from.hasPerf (n))
+        return;
+    const auto perf = from.perfs[(size_t) n];
+    const auto have = from.perfHave[(size_t) n];
+    auto& L = *lib (toSide);
+    L.perfs[(size_t) to] = perf;
+    L.perfHave[(size_t) to] = have;
+    ++libraryRevision;
+    libraryModified[(size_t) (toSide & 1)] = true;
+    status (jp::nameOf (perf.common.data()) + " copied to " + jp::perfLabel (to) + ": SAVE BANK keeps it");
+    sendChangeMessage();
+}
+
+juce::StringArray JpProcessor::getExtraBankFolders()
+{
+    juce::StringArray a;
+    a.addTokens (appProperties.getUserSettings()->getValue ("extraBankFolders"), "\n", {});
+    a.removeEmptyStrings();
+    return a;
+}
+
+void JpProcessor::setExtraBankFolders (const juce::StringArray& a)
+{
+    appProperties.getUserSettings()->setValue ("extraBankFolders", a.joinIntoString ("\n"));
+    sendChangeMessage();
 }
 
 bool JpProcessor::savePreset (const juce::File& f) const

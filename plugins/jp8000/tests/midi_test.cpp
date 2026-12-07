@@ -305,6 +305,26 @@ int main()
     CHECK (proc.loadPreset (presetFile) && proc.getPatchName (0) == "SuperSaw Ld");
     tick (300);
 
+    // Two banks on show: copy a patch from the right one into the JP bank, save it, reload it.
+    CHECK (proc.loadBank (bankFile, 1) && proc.getLibrary (1).countPatches() == 128 && ! proc.isLibraryModified (1));
+    {
+        const int rev = proc.getLibraryRevision();
+        proc.copyPatch (proc.getLibrary (1), 127, 0, 3);
+        CHECK (proc.isLibraryModified (0) && proc.getLibraryRevision() != rev);
+        CHECK (jp::nameOf (proc.getLibrary (0).patches[3].data()) == "Bank 127");
+        proc.copyPerformance (proc.getLibrary (1), 63, 0, 0);
+        CHECK (jp::nameOf (proc.getLibrary (0).perfs[0].common.data()) == "Perf 63");
+        const auto copyFile = tempFolder.getChildFile ("copy.syx");
+        CHECK (proc.saveBank (copyFile, 0) && ! proc.isLibraryModified (0));
+        auto back = JpProcessor::readBank (copyFile);
+        CHECK (back != nullptr && jp::nameOf (back->patches[3].data()) == "Bank 127" && back->countPatches() == 128);
+        sent.clear();
+        proc.loadLibraryPatch (10, 1);
+        tick (300);
+        CHECK (proc.getPatchName (0) == "Bank 10" && sent.size() == 1);
+        CHECK (proc.loadBank (bankFile) && proc.loadPreset (presetFile));
+        tick (300);
+    }
     // DEC / INC on the part: bank USER and number via DT1, then the new patch is read.
     sent.clear();
     proc.stepProgram (1, false);
