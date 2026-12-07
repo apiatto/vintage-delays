@@ -45,7 +45,7 @@ static const Item items[] = {
     { "knob", "Lfo2Rate", "Lfo2Rate", -1, 176.5f, 770.0f, 160.0f, 160.0f, "knob" },
     { "knob", "PitchLfo2Depth", "PitchLfo2Depth", -1, 323.5f, 770.0f, 160.0f, 160.0f, "knob" },
     { "button", "PortamentoSwitch", "PortamentoSwitch", -1, 542.0f, 661.0f, 107.0f, 51.3f, "btBlackLed" },
-    { "knob", "PortamentoTime", "PortamentoTime", -1, 522.0f, 790.0f, 140.0f, 140.0f, "knob" },
+    { "knob", "PortamentoTime", "PortamentoTime", -1, 512.0f, 769.0f, 160.0f, 160.0f, "knob" },
     { "combo", "OscillatorShift", "OscillatorShift", -1, 739.0f, 654.0f, 180.0f, 45.0f, "jucePos comboxtext2" },
     { "button", "Lfo1AndEnvelopeDestination", "Lfo1AndEnvelopeDestination", 0, 942.0f, 660.5f, 269.5f, 33.0f, "on ledRed" },
     { "button", "Lfo1AndEnvelopeDestination", "Lfo1AndEnvelopeDestination", 1, 942.0f, 697.4f, 269.5f, 33.0f, "ledRed" },

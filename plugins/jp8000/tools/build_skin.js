@@ -37,7 +37,7 @@ function html(state,file){execFileSync('python3',['-I',path.join(tools,'rml2html
  h+='struct Item { const char* kind; const char* param; const char* id; int valueOn; float x, y, w, h; const char* cls; };\n';
 // Hand fixes (Ale 7/12): the portamento knob was squashed into its 160x103 box over the TIME label,
 // the chorus level knob sat over the bottom edge of the effects section.
-for (const e of L){ if(e.param==='PortamentoTime'&&e.kind==='knob'){e.x=522;e.y=790;e.w=140;e.h=140;} if(e.param==='ChorusLevel'&&e.kind==='knob'){e.y=994;} }
+for (const e of L){ if(e.param==='PortamentoTime'&&e.kind==='knob'){e.x=512;e.y=769;e.w=160;e.h=160;} if(e.param==='ChorusLevel'&&e.kind==='knob'){e.y=994;} }
 const f=v=>{const s=String(r(v));return (s.includes('.')?s:s+'.0')+'f';};
  h+='static const Item items[] = {\n'+L.map(e=>`    { ${q(e.kind)}, ${q(e.param)}, ${q(e.id)}, ${e.valueOn==null?-1:e.valueOn}, ${f(e.x)}, ${f(e.y)}, ${f(e.w)}, ${f(e.h)}, ${q(e.cls)} },`).join('\n')+'\n};\n';
  h+='struct Label { int osc, wave; float x, y, w, h; const char* text; };\n';
