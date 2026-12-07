@@ -46,7 +46,27 @@ struct Ctx
         lcdBottom = b;
         lcdUntilMs = juce::Time::getMillisecondCounterHiRes() + ms;
     }
+
+    // Knob frames scaled once to the size they take on screen: drawing a 210 px frame out of the
+    // 3360 x 1680 filmstrip, scaled, on every repaint is what made the panel slow.
+    const juce::Image& knobFrame (int frame, int px)
+    {
+        auto& frames = knobFrames[px];
+        auto& img = frames[(size_t) frame];
+        if (img.isNull())
+        {
+            img = juce::Image (juce::Image::ARGB, px, px, true);
+            juce::Graphics g (img);
+            g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+            g.drawImage (skin.knob, 0, 0, px, px, (frame % 16) * 210, (frame / 16) * 210, 210, 210);
+        }
+        return img;
+    }
+    std::map<int, std::array<juce::Image, 128>> knobFrames;
 };
+
+// How many screen pixels one panel unit takes in this paint call (panel scale x Retina).
+inline float physicalScale (juce::Graphics& g) { return juce::jmax (0.05f, g.getInternalContext().getPhysicalPixelScaleFactor()); }
 
 // A value the user can change: a host parameter, or anything given by the hooks.
 struct Value
@@ -196,8 +216,9 @@ struct SkinKnob : Dragger
     void paint (juce::Graphics& g) override
     {
         const int frame = val.valid() ? juce::jlimit (0, 127, juce::roundToInt (norm() * 127.0f)) : 127;
-        const int col = frame % 16, row = frame / 16;
-        g.drawImage (ctx.skin.knob, 0, 0, getWidth(), getHeight(), col * 210, row * 210, 210, 210);
+        const int px = juce::jlimit (8, 420, juce::roundToInt ((float) getWidth() * physicalScale (g)));
+        g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+        g.drawImage (ctx.knobFrame (frame, px), getLocalBounds().toFloat());
     }
 };
 
@@ -857,7 +878,7 @@ struct MonitorPage : juce::Component
 class JpPanel : public juce::Component
 {
 public:
-    explicit JpPanel (JpProcessor& p) : ctx { p, {}, {}, {}, 0.0 }
+    explicit JpPanel (JpProcessor& p) : ctx { p, {}, {}, {}, 0.0, {} }
     {
         setOpaque (true);
         auto& proc = ctx.proc;
@@ -1062,6 +1083,33 @@ public:
 
     void paint (juce::Graphics& g) override
     {
+        // The fixed artwork, rendered once at the size it takes on screen.
+        const int pw = juce::jlimit (200, ctx.skin.panel.getWidth() * 2, juce::roundToInt ((float) getWidth() * physicalScale (g)));
+        if (background.getWidth() != pw)
+        {
+            const float s = (float) pw / (float) getWidth();
+            background = juce::Image (juce::Image::RGB, pw, juce::roundToInt ((float) getHeight() * s), false);
+            juce::Graphics bg (background);
+            bg.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+            bg.addTransform (juce::AffineTransform::scale (s));
+            paintArtwork (bg);
+        }
+        g.setImageResamplingQuality (juce::Graphics::lowResamplingQuality);
+        g.drawImage (background, getLocalBounds().toFloat());
+        // Oscillator labels of the selected waveforms.
+        if (page == 0)
+        {
+            g.setColour (juce::Colours::white);
+            g.setFont (ctx.skin.font (18.0f));
+            for (const auto& l : jpskin::oscLabels)
+                if ((l.osc == 1 && l.wave == waves[0]) || (l.osc == 2 && l.wave == waves[1]))
+                    g.drawFittedText (juce::String (l.text).replace ("- ", "-\n"), juce::Rectangle<float> (l.x, l.y, l.w, l.h).toNearestInt(),
+                                      juce::Justification::centred, 2, 0.8f);
+        }
+    }
+
+    void paintArtwork (juce::Graphics& g)
+    {
         g.drawImageAt (ctx.skin.panel, 0, 0);
         // One bay for the three tabs (the skin has two holes for two tabs).
         g.setColour (juce::Colours::black);
@@ -1075,18 +1123,6 @@ public:
         g.setColour (juce::Colours::white);
         g.setFont (ctx.skin.font (29.0f));
         g.drawText ("HARDWARE EDITOR & LIBRARIAN", 176, 140, 560, 36, juce::Justification::centredLeft);
-        // Oscillator labels of the selected waveforms.
-        const int w1 = ctx.proc.getValue (JpProcessor::paramIndex ("Osc1Waveform"));
-        const int w2 = ctx.proc.getValue (JpProcessor::paramIndex ("Osc2Waveform"));
-        if (page == 0)
-        {
-            g.setColour (juce::Colours::white);
-            g.setFont (ctx.skin.font (18.0f));
-            for (const auto& l : jpskin::oscLabels)
-                if ((l.osc == 1 && l.wave == w1) || (l.osc == 2 && l.wave == w2))
-                    g.drawFittedText (juce::String (l.text).replace ("- ", "-\n"), juce::Rectangle<float> (l.x, l.y, l.w, l.h).toNearestInt(),
-                                      juce::Justification::centred, 2, 0.8f);
-        }
     }
 
     void refresh()
@@ -1114,7 +1150,15 @@ public:
             utilities->refresh();
         if (browser->isVisible())
             browser->repaint();
-        repaint (0, 280, getWidth(), 400);   // oscillator labels
+        // Oscillator labels: only when a waveform changed.
+        const int w1 = proc.getValue (JpProcessor::paramIndex ("Osc1Waveform"));
+        const int w2 = proc.getValue (JpProcessor::paramIndex ("Osc2Waveform"));
+        if (w1 != waves[0] || w2 != waves[1])
+        {
+            waves = { w1, w2 };
+            for (const auto& l : jpskin::oscLabels)
+                repaint (juce::Rectangle<float> (l.x, l.y, l.w, l.h).toNearestInt().expanded (4));
+        }
     }
 
     void tick()
@@ -1159,6 +1203,8 @@ private:
     std::unique_ptr<juce::AlertWindow> renameWindow;
     bool perfMode = false;
     int page = 0;
+    std::array<int, 2> waves { -1, -1 };
+    juce::Image background;
 
     void partButton (int part, juce::Rectangle<int> bounds)
     {
