@@ -140,6 +140,7 @@ void showValueMenu (Ctx& ctx, Value v, juce::Component* target)
                 item (sub, x);
             m.addSubMenu (v.show (start) + " - " + v.show (end), sub, true, nullptr, cur >= start && cur <= end);
         }
+    m.setLookAndFeel (&(target)->getLookAndFeel());   // the panel's: large text
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target));
 }
 
@@ -980,6 +981,7 @@ struct BrowserPage : juce::Component, private juce::TextEditor::Listener
                 confirmWrite (perf, it.index, what, where);
             });
         }
+        m.setLookAndFeel (&(this)->getLookAndFeel());   // the panel's: large text
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition());
     }
 
@@ -1038,6 +1040,7 @@ struct BrowserPage : juce::Component, private juce::TextEditor::Listener
         m.addItem ("Add a folder to this menu...", [this] { addFolder(); });
         if (! ctx.proc.getExtraBankFolders().isEmpty())
             m.addItem ("Remove the added folders", [this] { ctx.proc.setExtraBankFolders ({}); });
+        m.setLookAndFeel (&(bankButtons[side])->getLookAndFeel());   // the panel's: large text
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (bankButtons[side]));
     }
 
@@ -1228,6 +1231,7 @@ struct UtilitiesPage : juce::Component
             m.addItem (juce::PopupMenu::Item (d.name).setTicked (d.name == current).setAction ([&proc, output, id]
                        { output ? proc.setOutputPort (id) : proc.setInputPort (id); }));
         }
+        m.setLookAndFeel (&(target)->getLookAndFeel());   // the panel's: large text
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target));
     }
 
@@ -1327,7 +1331,7 @@ struct MenuLookAndFeel : juce::LookAndFeel_V4
         setColour (juce::PopupMenu::highlightedTextColourId, juce::Colours::white);
     }
     Ctx& ctx;
-    juce::Font getPopupMenuFont() override { return ctx.skin.font (34.0f); }
+    juce::Font getPopupMenuFont() override { return ctx.skin.font (32.0f); }
 };
 
 class JpPanel : public juce::Component
@@ -1724,6 +1728,7 @@ private:
         m.addSubMenu ("User bank B", patchesB);
         m.addSectionHeader ("Write the whole performance");
         m.addSubMenu ("User performances", perfs);
+        m.setLookAndFeel (&(target)->getLookAndFeel());   // the panel's: large text
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target));
     }
 
@@ -1783,6 +1788,7 @@ private:
         m.addSubMenu ("Window size", sizes);
         m.addItem ("Utilities page", [this] { showPage (2); });
         m.addItem ("Open the data folder", [&proc] { proc.getDataFolder().createDirectory(); proc.getDataFolder().startAsProcess(); });
+        m.setLookAndFeel (&(target)->getLookAndFeel());   // the panel's: large text
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target));
     }
 };
