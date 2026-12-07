@@ -325,6 +325,34 @@ int main()
         CHECK (proc.loadBank (bankFile) && proc.loadPreset (presetFile));
         tick (300);
     }
+    // AURA half banks: 64 patches each saved at A11-A88; "... B" goes to B11-B88, the pair opens as 128.
+    {
+        auto writeHalf = [] (const juce::File& f, const char* prefix, int count)
+        {
+            juce::MemoryBlock mb;
+            for (int i = 0; i < count; ++i)
+            {
+                auto pt = makePatch ((juce::String (prefix) + juce::String (i)).toRawUTF8(), i);
+                auto m = jp::dt1 (0x10, jp::userPatchAddr (i), pt.data(), 239);
+                mb.append (m.data(), m.size());
+            }
+            f.replaceWithData (mb.getData(), mb.getSize());
+        };
+        const auto onlyB = tempFolder.getChildFile ("Solo Patch B.syx");
+        writeHalf (onlyB, "SB", 64);
+        auto b = JpProcessor::readBank (onlyB);
+        CHECK (b != nullptr && b->countPatches() == 64 && ! b->hasPatch (0) && b->hasPatch (64)
+               && jp::nameOf (b->patches[64].data()) == "SB0" && jp::nameOf (b->patches[127].data()) == "SB63");
+        const auto pairA = tempFolder.getChildFile ("Pair Patch A.syx"), pairB = tempFolder.getChildFile ("Pair Patch B.syx");
+        writeHalf (pairA, "PA", 63);
+        writeHalf (pairB, "PB", 64);
+        auto fromB = JpProcessor::readBank (pairB), fromA = JpProcessor::readBank (pairA);
+        CHECK (fromB != nullptr && fromB->countPatches() == 127 && jp::nameOf (fromB->patches[0].data()) == "PA0"
+               && jp::nameOf (fromB->patches[64].data()) == "PB0" && ! fromB->hasPatch (63));
+        CHECK (fromA != nullptr && fromA->countPatches() == 127 && jp::nameOf (fromA->patches[127].data()) == "PB63");
+        auto plain = JpProcessor::readBank (bankFile);
+        CHECK (plain != nullptr && plain->countPatches() == 128);
+    }
     // DEC / INC on the part: bank USER and number via DT1, then the new patch is read.
     sent.clear();
     proc.stepProgram (1, false);

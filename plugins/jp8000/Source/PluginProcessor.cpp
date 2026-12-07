@@ -1157,6 +1157,51 @@ std::unique_ptr<jp::Library> JpProcessor::readBank (const juce::File& f)
     for (const auto& msg : readSysexFile (f))
         if (auto p = jp::parse (msg.data(), msg.size()))
             l->add (*p);
+
+    // Half banks: AURA saves each 64-patch bank ("... Patch A" / "... Patch B") with the
+    // addresses of A11-A88. A "B" file goes to B11-B88, and its "A" twin, when present,
+    // fills A11-A88, so the pair opens as one 128-patch bank.
+    const int half = jp::userPatches / 2;
+    auto onlyFirstHalf = [half] (const jp::Library& b)
+    {
+        if (b.countPerfs() > 0 || b.countPatches() == 0) return false;
+        for (int i = half; i < jp::userPatches; ++i)
+            if (b.hasPatch (i)) return false;
+        return true;
+    };
+    const auto stem = f.getFileNameWithoutExtension().trimEnd();
+    const auto letter = stem.getLastCharacter();
+    const bool lettered = stem.length() > 2 && juce::CharacterFunctions::isWhitespace (stem[stem.length() - 2]);
+    if (lettered && (letter == 'A' || letter == 'B' || letter == 'a' || letter == 'b') && onlyFirstHalf (*l))
+    {
+        const bool isB = (letter == 'B' || letter == 'b');
+        const auto twinName = stem.dropLastCharacters (1) + (isB ? (letter == 'B' ? "A" : "a") : (letter == 'A' ? "B" : "b"));
+        auto twin = std::make_unique<jp::Library>();
+        const auto twinFile = f.getSiblingFile (twinName + f.getFileExtension());
+        if (twinFile.existsAsFile())
+            for (const auto& msg : readSysexFile (twinFile))
+                if (auto p = jp::parse (msg.data(), msg.size()))
+                    twin->add (*p);
+        const bool haveTwin = onlyFirstHalf (*twin);
+        auto merged = std::make_unique<jp::Library>();
+        const jp::Library* lowHalf = isB ? (haveTwin ? twin.get() : nullptr) : l.get();
+        const jp::Library* highHalf = isB ? l.get() : (haveTwin ? twin.get() : nullptr);
+        for (int i = 0; i < half; ++i)
+        {
+            if (lowHalf != nullptr && lowHalf->hasPatch (i))
+            {
+                merged->patches[(size_t) i] = lowHalf->patches[(size_t) i];
+                merged->patchHave[(size_t) i] = lowHalf->patchHave[(size_t) i];
+            }
+            if (highHalf != nullptr && highHalf->hasPatch (i))
+            {
+                merged->patches[(size_t) (i + half)] = highHalf->patches[(size_t) i];
+                merged->patchHave[(size_t) (i + half)] = highHalf->patchHave[(size_t) i];
+            }
+        }
+        return merged;
+    }
+
     if (l->countPatches() == 0 && l->countPerfs() == 0)
     {
         // A file with only a temporary sound (a single preset): show it as the first patch.
