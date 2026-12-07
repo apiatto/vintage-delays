@@ -1,0 +1,5 @@
+Skin images and fonts from the "jeTrancy" skin of the JE-8086 emulator (Gearmulator / dsp56300 project,
+https://github.com/dsp56300/gearmulator), by The Usual Suspects, released under the GNU GPL v3.
+panel.jpg is the skin rendered without its controls (tools/build_skin.js); the JE-8086 logo is covered
+with panel texture. tab_blank.png is made by tools/make_tab_blank.py.
+Because of these files, the JP-8000 editor is GPL v3 if it is ever distributed.
