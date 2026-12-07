@@ -843,17 +843,17 @@ struct BrowserPage : juce::Component, private juce::TextEditor::Listener
         g.fillRoundedRectangle (r.toFloat(), 3.0f);
         const float alpha = match ? 1.0f : 0.3f;
         g.setColour (orange.withAlpha (alpha));
-        g.setFont (ctx.skin.font (17.0f));
-        g.drawText (labelOf (it), r.removeFromLeft (it.side == 2 ? 50 : 44), juce::Justification::centred);
+        g.setFont (ctx.skin.font (22.0f).boldened());
+        g.drawText (labelOf (it), r.removeFromLeft (it.side == 2 ? 60 : 54), juce::Justification::centred);
         if (it.side == 2)
         {
             g.setColour (juce::Colours::white.withAlpha (0.45f * alpha));
-            g.setFont (ctx.skin.font (16.0f));
+            g.setFont (ctx.skin.font (19.0f));
             g.drawFittedText (index[(size_t) hits[(size_t) it.index].file].file.getFileNameWithoutExtension(),
                               r.removeFromRight (r.getWidth() / 2).withTrimmedRight (6), juce::Justification::centredRight, 1, 0.7f);
         }
         g.setColour ((have ? juce::Colours::white : juce::Colours::grey).withAlpha (alpha));
-        g.setFont (ctx.skin.font (19.0f));
+        g.setFont (ctx.skin.font (25.0f));
         g.drawFittedText (have ? nameOf (it) : juce::String ("-"), r.withTrimmedRight (4), juce::Justification::centredLeft, 1, 0.7f);
     }
 
@@ -1314,12 +1314,29 @@ struct MonitorPage : juce::Component
 //==============================================================================
 // The panel
 
+// Menus: the popup is scaled with the panel (half size in a normal window), so its text is set
+// in panel units, large enough to read, in the panel's font and colours.
+struct MenuLookAndFeel : juce::LookAndFeel_V4
+{
+    explicit MenuLookAndFeel (Ctx& c) : ctx (c)
+    {
+        setColour (juce::PopupMenu::backgroundColourId, juce::Colour (0xff1b1c1f));
+        setColour (juce::PopupMenu::textColourId, juce::Colours::white);
+        setColour (juce::PopupMenu::headerTextColourId, orange);
+        setColour (juce::PopupMenu::highlightedBackgroundColourId, juce::Colour (0xff6a3a10));
+        setColour (juce::PopupMenu::highlightedTextColourId, juce::Colours::white);
+    }
+    Ctx& ctx;
+    juce::Font getPopupMenuFont() override { return ctx.skin.font (34.0f); }
+};
+
 class JpPanel : public juce::Component
 {
 public:
-    explicit JpPanel (JpProcessor& p) : ctx { p, {}, {}, {}, 0.0, {} }
+    explicit JpPanel (JpProcessor& p) : ctx { p, {}, {}, {}, 0.0, {} }, menuLook (ctx)
     {
         setOpaque (true);
+        setLookAndFeel (&menuLook);
         auto& proc = ctx.proc;
         for (const auto& it : jpskin::items)
         {
@@ -1632,8 +1649,11 @@ public:
                 renamePatch (part);
     }
 
+    ~JpPanel() override { setLookAndFeel (nullptr); }
+
 private:
     Ctx ctx;
+    MenuLookAndFeel menuLook;
     juce::OwnedArray<Control> controls;
     juce::OwnedArray<LedButton> partButtons;
     juce::OwnedArray<PushButton> pushes;
