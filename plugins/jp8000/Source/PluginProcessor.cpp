@@ -858,6 +858,13 @@ void JpProcessor::stepProgram (int delta, bool performance)
 //==============================================================================
 // Backup and write
 
+juce::String JpProcessor::busyText() const
+{
+    return backup.active ? "BACKUP is still running: wait for \"Backup saved\""
+         : write.stage != Write::idle ? "WRITE is still running: wait for it to finish"
+         : "GET is still running: wait for it to finish";
+}
+
 void JpProcessor::requestBackup()
 {
     if (! isOutputOpen() || ! isInputOpen())
@@ -866,7 +873,10 @@ void JpProcessor::requestBackup()
         return;
     }
     if (isBusy())
+    {
+        status (busyText());
         return;
+    }
     {
         const juce::ScopedLock sl (queueLock);
         backup = {};

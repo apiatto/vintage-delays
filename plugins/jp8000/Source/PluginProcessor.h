@@ -104,6 +104,7 @@ public:
     void requestBackup();
     bool isBusy() const { return backup.active || write.stage != Write::idle || getting; }
     float getBackupProgress() const;
+    juce::String busyText() const;   // what is still running, for the LCD
     // WRITE: reads the slot first and keeps a copy in "Before write", then stores the patch in edit
     // (or the whole performance) into user memory.
     void writePatch (int slot);
