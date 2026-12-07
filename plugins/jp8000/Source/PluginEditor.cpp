@@ -1650,6 +1650,7 @@ public:
     }
 
     ~JpPanel() override { setLookAndFeel (nullptr); }
+    static constexpr int panelW = 2772, panelH = 1460;
 
 private:
     Ctx ctx;
@@ -1770,6 +1771,16 @@ private:
         m.addItem (juce::PopupMenu::Item ("Follow program changes from the JP (one GET)").setTicked (proc.getFollowProgramChange())
                        .setAction ([&proc] { proc.setFollowProgramChange (! proc.getFollowProgramChange()); }));
         m.addSeparator();
+        juce::PopupMenu sizes;
+        if (auto* ed = getParentComponent())
+            for (int pct : { 40, 50, 60, 70, 80, 100 })
+            {
+                const int w = panelW * pct / 100;
+                sizes.addItem (juce::PopupMenu::Item (juce::String (pct) + "%  (" + juce::String (w) + " px)")
+                                   .setTicked (std::abs (ed->getWidth() - w) < 4)
+                                   .setAction ([ed, w] { ed->setSize (w, juce::roundToInt ((double) w * panelH / panelW)); }));
+            }
+        m.addSubMenu ("Window size", sizes);
         m.addItem ("Utilities page", [this] { showPage (2); });
         m.addItem ("Open the data folder", [&proc] { proc.getDataFolder().createDirectory(); proc.getDataFolder().startAsProcess(); });
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target));
@@ -1783,11 +1794,16 @@ JpEditor::JpEditor (JpProcessor& p) : AudioProcessorEditor (&p), proc (p)
     panel = std::make_unique<JpPanel> (proc);
     panel->setBounds (0, 0, panelWidth, panelHeight);
     addAndMakeVisible (*panel);
+    // Never larger than the screen: the resize corner must stay reachable.
+    int maxW = panelWidth;
+    if (const auto* d = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
+        maxW = juce::jmin (maxW, d->userArea.getWidth() - 40, juce::roundToInt ((d->userArea.getHeight() - 140) * (double) panelWidth / panelHeight));
+    maxW = juce::jmax (700, maxW);
     constrainer.setFixedAspectRatio ((double) panelWidth / (double) panelHeight);
-    constrainer.setSizeLimits (900, juce::roundToInt (900.0 * panelHeight / panelWidth), panelWidth, panelHeight);
+    constrainer.setSizeLimits (700, juce::roundToInt (700.0 * panelHeight / panelWidth), maxW, juce::roundToInt ((double) maxW * panelHeight / panelWidth));
     setConstrainer (&constrainer);
     setResizable (true, true);
-    const int w = juce::jlimit (900, panelWidth, proc.getEditorWidth());
+    const int w = juce::jlimit (700, maxW, proc.getEditorWidth());
     setSize (w, juce::roundToInt ((double) w * panelHeight / panelWidth));
     proc.addChangeListener (this);
     startTimerHz (30);
