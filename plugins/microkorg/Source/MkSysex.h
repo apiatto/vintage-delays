@@ -150,6 +150,29 @@ inline Voice voiceMode (const Program& p)
     return v == 3 ? Voice::vocoder : v == 2 ? Voice::layer : Voice::single;
 }
 
+// What identifies a sound apart from its name: bytes 12-253, with bit 7 of byte 15 ignored
+// (the unit sets it on some factory programs that the bank files store without it).
+inline std::string soundKey (const Program& p)
+{
+    std::string k (p.begin() + 12, p.end());
+    k[3] = (char) (k[3] & 0x7f);
+    return k;
+}
+
+// The name to show for a program: its own name, or (when the unit sends 12 spaces) a short
+// description from the voice mode and the OSC1 wave of timbre 1, in brackets.
+inline std::string displayName (const Program& p)
+{
+    auto n = getName (p);
+    if (! n.empty())
+        return n;
+    static const char* const waves[] = { "Saw", "Pulse", "Tri", "Sine", "Vox", "DWGS", "Noise", "Audio In" };
+    const auto mode = voiceMode (p);
+    if (mode == Voice::vocoder)
+        return "(Vocoder)";
+    return std::string ("(") + (mode == Voice::layer ? "Layer " : "") + waves[p[(size_t) timbre1Offset + 7] & 7] + ")";
+}
+
 inline std::string slotLabel (int slot)   // 0 -> A.11, 63 -> A.88, 64 -> b.11
 {
     slot &= 0x7f;

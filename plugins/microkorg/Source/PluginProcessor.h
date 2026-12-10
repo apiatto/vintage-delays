@@ -1,4 +1,5 @@
 #pragma once
+#include <map>
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -104,6 +105,11 @@ public:
     juce::File getDataFolder() const;
     static void setDataFolderForTest (const juce::File&);
     static std::vector<mk::Bytes> readSysexFile (const juce::File&);
+    // Names for programs the unit sends without one (12 spaces): taken from bank files with the
+    // same sound (bytes 12-253). Searched in the data folder and in the AURA / Mystery Islands
+    // preset folders (read only). Returns the number of names filled in.
+    int fillMissingNames (mk::Program* programs, int count);
+    static void addNameSearchFolderForTest (const juce::File&);
 
     juce::String takeStatus();
     juce::StringArray getMonitor() const;
@@ -193,6 +199,9 @@ private:
 
     juce::CriticalSection inLock;
     std::vector<juce::MemoryBlock> incomingRaw;
+    std::map<std::string, std::string> nameIndex;
+    bool nameIndexBuilt = false;
+    juce::CriticalSection nameLock;
     std::vector<std::array<int, 3>> incomingCc;
     juce::StringArray statusQueue;
     mutable juce::CriticalSection monitorLock;

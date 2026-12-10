@@ -505,7 +505,7 @@ public:
             const auto& p = lib.programs[(size_t) i];
             g.setColour (mk::voiceMode (p) == mk::Voice::vocoder ? juce::Colour (0xff3d6a9a) : col::text);
             g.setFont (font (11.0f, p == cur));
-            g.drawText (juce::String (mk::getName (p)), cell.withTrimmedLeft (36), juce::Justification::centredLeft);
+            g.drawText (juce::String (mk::displayName (p)), cell.withTrimmedLeft (36), juce::Justification::centredLeft);
         }
     }
 
@@ -935,7 +935,7 @@ private:
             {
                 const int slot = bank * 64 + i;
                 const auto& lib = proc.getLibrary();
-                sub.addItem (slot + 1, juce::String (mk::slotLabel (slot)) + (lib.valid ? "  " + juce::String (mk::getName (lib.programs[(size_t) slot])) : juce::String()));
+                sub.addItem (slot + 1, juce::String (mk::slotLabel (slot)) + (lib.valid ? "  " + juce::String (mk::displayName (lib.programs[(size_t) slot])) : juce::String()));
             }
             m.addSubMenu (bank == 0 ? "Bank A" : "Bank b", sub);
         }

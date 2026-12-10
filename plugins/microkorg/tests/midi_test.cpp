@@ -75,6 +75,19 @@ int main()
         CHECK (p[38 + 48] == 0x56);
         mk::setName (p, "Polysix Pad");
         CHECK (mk::getName (p) == "Polysix Pad");
+        CHECK (mk::displayName (p) == "Polysix Pad");
+        {
+            // Unnamed programs (the unit sends 12 spaces): a description instead.
+            auto q = mk::initProgram();
+            mk::setName (q, "");
+            CHECK (mk::getName (q).empty());
+            q[38 + 7] = 1;   // OSC1 pulse
+            CHECK (mk::displayName (q) == "(Pulse)");
+            q[16] = (uint8_t) ((q[16] & 0xcf) | 0x20);   // layer
+            CHECK (mk::displayName (q) == "(Layer Pulse)");
+            q[16] = (uint8_t) (q[16] | 0x30);            // vocoder
+            CHECK (mk::displayName (q) == "(Vocoder)");
+        }
         // Live values
         const auto& wave = *ps[(size_t) idx ("t1_osc1_wave")].def;
         for (int v = 0; v < 8; ++v)
@@ -263,6 +276,46 @@ int main()
     {
         MkProcessor other;
         CHECK (other.getLibrary().valid && mk::getName (other.getLibrary().programs[100]) == "Prog 100");
+    }
+
+    // Unnamed programs from the unit get the name of the same sound in a bank file.
+    {
+        const auto refFolder = tempData.getSiblingFile ("mk_names_ref");
+        refFolder.deleteRecursively();
+        refFolder.createDirectory();
+        MkProcessor::addNameSearchFolderForTest (refFolder);
+        std::vector<uint8_t> named ((size_t) (mk::programBytes * mk::numPrograms), 0), unnamed = named;
+        for (int i = 0; i < 128; ++i)
+        {
+            auto p = mk::initProgram();
+            p[60] = (uint8_t) i;
+            p[61] = 0x55;
+            p[15] = 0x14;
+            mk::setName (p, "Ref " + std::to_string (i));
+            std::memcpy (named.data() + i * mk::programBytes, p.data(), mk::programBytes);
+            mk::setName (p, "");
+            if (i % 3 == 0)
+                p[15] = 0x94;              // the unit's bit 7 on byte 15
+            if (i == 127)
+                p[62] = (uint8_t) (p[62] ^ 1);   // a different sound: stays unnamed
+            std::memcpy (unnamed.data() + i * mk::programBytes, p.data(), mk::programBytes);
+        }
+        const auto ref = mk::dump (0, mk::programsDump, named.data(), named.size());
+        refFolder.getChildFile ("Factory.syx").replaceWithData (ref.data(), ref.size());
+        const auto unit = mk::dump (0, mk::programsDump, unnamed.data(), unnamed.size());
+        const auto unitFile = refFolder.getSiblingFile ("mk_unit_bank.syx");
+        unitFile.replaceWithData (unit.data(), unit.size());
+        MkProcessor other;
+        CHECK (other.loadBank (unitFile));
+        const auto& lib = other.getLibrary();
+        CHECK (mk::getName (lib.programs[0]) == "Ref 0");
+        CHECK (mk::getName (lib.programs[3]) == "Ref 3");
+        CHECK (mk::getName (lib.programs[100]) == "Ref 100");
+        CHECK (lib.programs[3][15] == 0x94);   // sound bytes untouched
+        CHECK (mk::getName (lib.programs[127]).empty());
+        CHECK (mk::displayName (lib.programs[127])[0] == '(');
+        unitFile.deleteFile();
+        refFolder.deleteRecursively();
     }
 
     // State round trip, without sending anything.

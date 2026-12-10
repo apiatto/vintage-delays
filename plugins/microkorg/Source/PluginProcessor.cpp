@@ -686,10 +686,77 @@ std::vector<mk::Bytes> MkProcessor::readSysexFile (const juce::File& f)
     return out;
 }
 
+static std::vector<juce::File>& extraNameFolders()
+{
+    static std::vector<juce::File> v;
+    return v;
+}
+
+void MkProcessor::addNameSearchFolderForTest (const juce::File& f) { extraNameFolders().push_back (f); }
+
+int MkProcessor::fillMissingNames (mk::Program* programs, int count)
+{
+    const juce::ScopedLock sl (nameLock);
+    if (! nameIndexBuilt)
+    {
+        nameIndexBuilt = true;
+        std::vector<juce::File> folders { getDataFolder() };
+        if (dataFolderOverride() == juce::File())
+        {
+            const auto home = juce::File::getSpecialLocation (juce::File::userHomeDirectory);
+            folders.push_back (juce::File ("/Library/Audio/Presets/Mystery Islands Music"));
+            folders.push_back (home.getChildFile ("Library/Audio/Presets/Mystery Islands Music"));
+            folders.push_back (home.getChildFile ("Library/Audio/Presets/AURA Plugins"));
+            folders.push_back (home.getChildFile ("Music/AURA Plugins"));
+        }
+        for (const auto& x : extraNameFolders())
+            folders.push_back (x);
+        for (const auto& folder : folders)
+        {
+            if (! folder.isDirectory())
+                continue;
+            juce::Array<juce::File> files;
+            folder.findChildFiles (files, juce::File::findFiles, true, "*.syx;*.SYX;*.mid");
+            files.sort();
+            for (const auto& f : files)
+            {
+                if (f.getSize() > 2 * 1024 * 1024)
+                    continue;
+                for (const auto& m : readSysexFile (f))
+                    if (auto p = mk::parse (m.data(), m.size()))
+                    {
+                        int n = p->func == mk::currentDump ? 1 : (p->func == mk::programsDump || p->func == mk::allDump) ? mk::numPrograms : 0;
+                        for (int i = 0; i < n; ++i)
+                        {
+                            mk::Program prog;
+                            std::memcpy (prog.data(), p->data.data() + i * mk::programBytes, mk::programBytes);
+                            const auto name = mk::getName (prog);
+                            if (! name.empty())
+                                nameIndex.emplace (mk::soundKey (prog), name);
+                        }
+                    }
+            }
+        }
+    }
+    int filled = 0;
+    for (int i = 0; i < count; ++i)
+        if (mk::getName (programs[i]).empty())
+        {
+            const auto it = nameIndex.find (mk::soundKey (programs[i]));
+            if (it != nameIndex.end())
+            {
+                mk::setName (programs[i], it->second);
+                ++filled;
+            }
+        }
+    return filled;
+}
+
 void MkProcessor::setLibraryFromPrograms (const uint8_t* data, const juce::String& source)
 {
     for (int i = 0; i < mk::numPrograms; ++i)
         std::memcpy (library.programs[(size_t) i].data(), data + i * mk::programBytes, mk::programBytes);
+    fillMissingNames (library.programs.data(), mk::numPrograms);
     library.valid = true;
     library.source = source;
     sendChangeMessage();
@@ -812,9 +879,12 @@ void MkProcessor::handle (const mk::Parsed& p, const juce::MemoryBlock& raw)
     {
         case mk::currentDump:
         {
+            mk::Program got;
+            std::memcpy (got.data(), p.data.data(), mk::programBytes);
+            fillMissingNames (&got, 1);
             {
                 const juce::SpinLock::ScopedLockType lock (imageLock);
-                std::memcpy (image.data(), p.data.data(), mk::programBytes);
+                image = got;
                 lastRead = image;
             }
             soundKnown = true;
