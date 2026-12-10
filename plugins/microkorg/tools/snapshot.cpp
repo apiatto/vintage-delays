@@ -78,9 +78,27 @@ int main (int argc, char** argv)
     auto* editor = dynamic_cast<MkEditor*> (ed.get());
     editor->setScale100 (100);
     juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+    if (page == "global")
+    {
+        mk::Bytes g ((size_t) mk::globalBytes, 0);
+        const int def[] = { 5, 77, 14, 15, 78, 82, 18, 19, 20, 21, 22, 83, 74, 71, 79, 85, 7, 10, 255, 92, 23, 24, 25, 26, 73, 75, 70, 72, 87, 27, 88, 76, 28, 29, 30, 31, 255, 12, 93, 13, 94 };
+        for (int i = 0; i < mk::ccMapSize; ++i)
+            g[(size_t) (mk::global::ccMap + i)] = (uint8_t) def[i];
+        g[(size_t) mk::global::timbreCc] = 95; g[(size_t) mk::global::syncCc] = 90; g[(size_t) mk::global::velValue] = 100;
+        g[(size_t) mk::global::velCurve] = 3; g[(size_t) mk::global::localProtect] = 0x04; g[(size_t) mk::global::clock] = 1;
+        g[(size_t) mk::global::sysexFilter] = 0x80; g[(size_t) mk::global::filters] = 0x45;
+        proc.readGlobal();
+        proc.runSenderTick (9000.0);
+        feed (mk::dump (0, mk::globalDump, g.data(), g.size()));
+    }
     if (page == "library")
     {
         editor->showLibrary();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+    }
+    if (page == "global")
+    {
+        editor->showGlobal();
         juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
     }
     const auto img = editor->createComponentSnapshot (editor->getLocalBounds(), true, scale);

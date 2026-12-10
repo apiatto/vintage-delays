@@ -131,6 +131,15 @@ public:
     int fillMissingNames (mk::Program* programs, int count);
     static void addNameSearchFolderForTest (const juce::File&);
 
+    // Global settings (table 6): the last read, empty until read. sendGlobal stores a whole Global
+    // block in the unit (after a confirmation in the panel); SysEx reception stays enabled.
+    const mk::Bytes& getGlobal() const { return global; }
+    int getGlobalRevision() const { return globalRevision; }
+    void readGlobal();
+    bool sendGlobal (const mk::Bytes&);
+    int getLiveCc (const mk::ParamDef& d) const { return liveCc (d); }
+    int getTimbreSelectCc() const { return timbreCc.load(); }
+
     juce::String takeStatus();
     juce::StringArray getMonitor() const;
     std::atomic<bool> midiInActivity { false }, midiOutActivity { false };
@@ -188,6 +197,8 @@ private:
     void openPortsFromState();
     void rememberSettings();
     bool isEcho (int cc, int value, double t);
+    int liveCc (const mk::ParamDef&) const;   // -1: off in the unit's CC map
+    void applyGlobalMap();
     void setLibraryFromPrograms (const uint8_t* data, const juce::String& source, int side = 0, const juce::File& file = {});
 
     std::vector<std::atomic<float>*> values;
@@ -198,6 +209,10 @@ private:
     mutable juce::SpinLock imageLock;
     mk::Program image = mk::initProgram(), lastRead = mk::initProgram();
     mk::Bytes global;
+    std::array<std::atomic<int>, mk::ccMapSize> ccMap;   // -2: not read yet (default CC), -1: off
+    std::atomic<int> timbreCc { 95 };
+    int globalRevision = 0;
+    bool globalSendPending = false;
     std::atomic<bool> soundKnown { false }, ccEnabled { true }, memoryProtect { false };
     std::atomic<int> editTimbre { 0 }, channel { 0 }, unitProgram { -1 };
     bool totalRecall = false, recallPending = false, followProgramChange = false;

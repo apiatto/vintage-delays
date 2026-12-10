@@ -18,6 +18,7 @@ public:
     void resized() override;
     void setScale100 (int);
     void showLibrary();   // the BROWSER page (also for the snapshot tool)
+    void showGlobal();    // the GLOBAL page
 
     static constexpr int panelWidth = 1500, panelHeight = 667;
 

@@ -2,6 +2,7 @@
 // 254-byte program and how it travels live (a control change, an NRPN, or only with the whole
 // program). Timbre parameters exist twice, for timbre 1 and timbre 2 ("t1_" / "t2_" ids).
 #pragma once
+#include <cstring>
 
 #include "MkSysex.h"
 #include <string>
@@ -278,3 +279,42 @@ inline std::string text (const ParamDef& d, int v)
     return std::to_string (v);
 }
 } // namespace mk
+
+namespace mk
+{
+// Index in the Global's knob CC map (bytes 18-59, MIDI implementation table 6 / T-9) of a
+// parameter (its id without the t1_/t2_ prefix), or -1.
+inline int ccMapSlot (const char* defId)
+{
+    static const char* const ids[] = { "portamento", "osc1_wave", "osc1_ctrl1", "osc1_ctrl2", "osc2_wave", "osc_mod", "osc2_semi",
+        "osc2_tune", "osc1_level", "osc2_level", "noise", "filter_type", "cutoff", "resonance", "eg1_int", "filter_kbd", "amp_level",
+        "pan", "eg2_gate_sw", "distortion", "eg1_a", "eg1_d", "eg1_s", "eg1_r", "eg2_a", "eg2_d", "eg2_s", "eg2_r", "lfo1_wave",
+        "lfo1_freq", "lfo2_wave", "lfo2_freq", "p1_int", "p2_int", "p3_int", "p4_int", "seq_sw", "mod_speed", "mod_depth",
+        "delay_time", "delay_depth" };
+    for (int i = 0; i < (int) (sizeof (ids) / sizeof (ids[0])); ++i)
+        if (std::strcmp (ids[i], defId) == 0)
+            return i;
+    return -1;
+}
+constexpr int ccMapSize = 41;
+// Labels of the CC map slots, for the GLOBAL page.
+inline const char* ccMapLabel (int i)
+{
+    static const char* const l[] = { "Portamento", "OSC1 Wave", "OSC1 Control 1", "OSC1 Control 2", "OSC2 Wave", "OSC2 OSC Mod",
+        "OSC2 Semitone", "OSC2 Tune", "Mixer OSC1 Level", "Mixer OSC2 Level", "Mixer Noise Level", "Filter Type", "Filter Cutoff",
+        "Filter Resonance", "Filter EG Intensity", "Filter Kbd Track", "Amp Level", "Amp Panpot", "Amp EG2/Gate", "Amp Distortion",
+        "Filter EG Attack", "Filter EG Decay", "Filter EG Sustain", "Filter EG Release", "Amp EG Attack", "Amp EG Decay",
+        "Amp EG Sustain", "Amp EG Release", "LFO1 Wave", "LFO1 Frequency", "LFO2 Wave", "LFO2 Frequency", "Patch1 Intensity",
+        "Patch2 Intensity", "Patch3 Intensity", "Patch4 Intensity", "(MS2000 Seq)", "Mod FX Speed", "Mod FX Depth", "Delay Time",
+        "Delay Depth" };
+    return i >= 0 && i < ccMapSize ? l[i] : "";
+}
+// Global block (200 bytes) fields, MIDI implementation table 6.
+namespace global
+{
+constexpr int masterTune = 0, transpose = 1, position = 2, velValue = 3, velCurve = 4, localProtect = 5, clock = 8, midiCh = 9,
+              syncCc = 10, timbreCc = 11, midi1 = 14, midi2 = 15, sysexFilter = 16, filters = 17, ccMap = 18;
+inline int sbyte (uint8_t b) { return (int) (int8_t) b; }
+}
+} // namespace mk
+

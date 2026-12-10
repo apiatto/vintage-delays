@@ -50,6 +50,9 @@ MkProcessor::MkProcessor()
     : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "MicroKorgEditor", createLayout())
 {
+    for (auto& c : ccMap)
+        c = -2;
+    timbreCc = timbreSelectCc;
     const auto& ps = mk::params();
     dirty.reset (new std::atomic<bool>[ps.size()]);
     for (size_t i = 0; i < ps.size(); ++i)
@@ -375,7 +378,7 @@ void MkProcessor::push (Out o)
         Out sel;
         sel.key = keyTimbreSelect;
         const int ch = channel.load();
-        sel.msgs.push_back ({ (uint8_t) (0xb0 | ch), (uint8_t) timbreSelectCc, (uint8_t) (o.timbre == 0 ? 0 : 127) });
+        sel.msgs.push_back ({ (uint8_t) (0xb0 | ch), (uint8_t) timbreCc.load(), (uint8_t) (o.timbre == 0 ? 0 : 127) });
         outQueue.push_back (std::move (sel));
         queuedTimbre = o.timbre;
     }
@@ -393,8 +396,10 @@ void MkProcessor::queueLive (int idx, int v)
         const juce::SpinLock::ScopedLockType lock (imageLock);
         voice = mk::voiceMode (image);
     }
-    const bool live = d.live != mk::Live::none && ccEnabled.load() && voice != mk::Voice::vocoder
-                      && ! (p.timbre == 1 && voice == mk::Voice::single) && std::strcmp (d.id, "voice") != 0;
+    const int cc = d.live == mk::Live::cc ? liveCc (d) : 0;
+    const bool live = d.live != mk::Live::none && ccEnabled.load() && voice != mk::Voice::vocoder && cc >= 0
+                      && ! (p.timbre == 1 && voice == mk::Voice::single) && std::strcmp (d.id, "voice") != 0
+                      && ! (p.timbre >= 0 && voice == mk::Voice::layer && timbreCc.load() < 0);
     if (! live)
     {
         queueDump();
@@ -406,7 +411,7 @@ void MkProcessor::queueLive (int idx, int v)
     const uint8_t st = (uint8_t) (0xb0 | channel.load());
     const uint8_t val = (uint8_t) mk::liveValue (d, v);
     if (d.live == mk::Live::cc)
-        o.msgs.push_back ({ st, (uint8_t) d.number, val });
+        o.msgs.push_back ({ st, (uint8_t) cc, val });
     else
     {
         // The three messages of an NRPN leave together, in one tick: never split by anything else.
@@ -488,7 +493,7 @@ void MkProcessor::senderTick (double t)
         if (m.size() == 3 && (m[0] & 0xf0) == 0xb0)
         {
             recentCc.push_back ({ m[1], m[2], t });
-            if (m[1] == timbreSelectCc)
+            if (m[1] == timbreCc.load())
                 unitTimbre = m[2] == 0 ? 0 : 1;
         }
     }
@@ -522,7 +527,10 @@ void MkProcessor::answered (bool ok)
             status ("WRITE: no confirmation from the microKORG");
         else if (f == mk::allDump)
             status ("BACKUP: no answer (or incomplete) from the microKORG");
+        else if (f == mk::loadCompleted)
+            status ("GLOBAL: no confirmation from the microKORG (memory protect? read it again to check)");
         pendingWrite = -1;
+        globalSendPending = false;
     }
     busy = std::any_of (outQueue.begin(), outQueue.end(), [] (const Out& q) { return q.kind == Kind::request; });
 }
@@ -645,6 +653,65 @@ void MkProcessor::randomize (RandomScope scope, juce::Random& r)
     applyImage();
     queueDump();
     status ("RANDOMIZE: new sound in the edit buffer (UNDO goes back)");
+}
+
+//==============================================================================
+// Global
+
+int MkProcessor::liveCc (const mk::ParamDef& d) const
+{
+    const int slot = mk::ccMapSlot (d.id);
+    if (slot < 0)
+        return d.number;
+    const int m = ccMap[(size_t) slot].load();
+    return m == -2 ? d.number : m;
+}
+
+void MkProcessor::applyGlobalMap()
+{
+    if (global.size() < (size_t) mk::globalBytes)
+        return;
+    for (int i = 0; i < mk::ccMapSize; ++i)
+    {
+        const int v = mk::global::sbyte (global[(size_t) (mk::global::ccMap + i)]);
+        ccMap[(size_t) i] = v >= 0 && v <= 95 ? v : -1;
+    }
+    const int t = mk::global::sbyte (global[(size_t) mk::global::timbreCc]);
+    timbreCc = t >= 0 && t <= 95 ? t : -1;
+    ++globalRevision;
+    sendChangeMessage();
+}
+
+void MkProcessor::readGlobal()
+{
+    if (! isOutputOpen())
+    {
+        status ("No MIDI output: choose the microKORG port in MENU");
+        return;
+    }
+    queueRequest (mk::request (channel.load(), mk::globalRequest), mk::globalDump, globalTimeoutMs);
+    status ("GLOBAL: reading...");
+}
+
+bool MkProcessor::sendGlobal (const mk::Bytes& g)
+{
+    if (! isOutputOpen() || g.size() < (size_t) mk::globalBytes)
+        return false;
+    auto data = g;
+    data[(size_t) mk::global::sysexFilter] |= 0x80;   // never lock the editor out
+    // The unit answers on its MIDI channel: the old one for this message, the new one after.
+    const int oldCh = channel.load();
+    const int newCh = data[(size_t) mk::global::midiCh] & 0x0f;
+    globalSendPending = true;
+    queueRequest (mk::dump (oldCh, mk::globalDump, data.data(), data.size()), mk::loadCompleted, globalTimeoutMs * 2);
+    if (newCh != oldCh)
+        setChannel (newCh);
+    {
+        global = data;
+    }
+    applyGlobalMap();
+    status ("GLOBAL: sending to the microKORG...");
+    return true;
 }
 
 //==============================================================================
@@ -1013,6 +1080,7 @@ void MkProcessor::handle (const mk::Parsed& p, const juce::MemoryBlock& raw)
             {
                 const size_t n = p.data.size() - (size_t) (g - p.data.data());
                 global.assign (g, g + n);
+                applyGlobalMap();
                 memoryProtect = (g[5] & 1) != 0;
                 ccEnabled = ((g[17] >> 2) & 1) != 0;
                 const int unitCh = g[9] & 0x0f;
@@ -1055,8 +1123,20 @@ void MkProcessor::handle (const mk::Parsed& p, const juce::MemoryBlock& raw)
             settle (mk::writeCompleted);
             status ("WRITE refused: memory protect is on (SHIFT + 8, WRITE PROTECT OFF)");
             break;
-        case mk::loadCompleted: break;
-        case mk::loadError: status ("The microKORG refused the data (DATA LOAD ERROR)"); break;
+        case mk::loadCompleted:
+            settle (mk::loadCompleted);
+            if (globalSendPending)
+            {
+                globalSendPending = false;
+                status ("GLOBAL: sent and accepted by the microKORG");
+                queueRequest (mk::request (channel.load(), mk::globalRequest), mk::globalDump, globalTimeoutMs);
+            }
+            break;
+        case mk::loadError:
+            settle (mk::loadCompleted);
+            globalSendPending = false;
+            status ("The microKORG refused the data (DATA LOAD ERROR: memory protect on?)");
+            break;
         case mk::formatError: status ("The microKORG reports a DATA FORMAT ERROR"); break;
         default: break;
     }
@@ -1089,7 +1169,7 @@ void MkProcessor::handleCc (int ch, int cc, int value)
     }
     if (isEcho (cc, value, now()))
         return;
-    if (cc == timbreSelectCc)
+    if (cc == timbreCc.load())
     {
         {
             const juce::ScopedLock sl (queueLock);
@@ -1121,7 +1201,7 @@ void MkProcessor::handleCc (int ch, int cc, int value)
     for (size_t i = 0; i < ps.size(); ++i)
     {
         const auto& d = *ps[i].def;
-        if ((live == 1 && d.live != mk::Live::cc) || (live == 2 && d.live != mk::Live::nrpn) || d.number != number)
+        if ((live == 1 && (d.live != mk::Live::cc || liveCc (d) != number)) || (live == 2 && (d.live != mk::Live::nrpn || d.number != number)))
             continue;
         if (ps[i].timbre >= 0 && t >= 0 && ps[i].timbre != t)
             continue;   // t < 0: both timbres (edit sync) or unknown

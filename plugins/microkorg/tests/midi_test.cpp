@@ -331,6 +331,67 @@ int main()
         refFolder.deleteRecursively();
     }
 
+    // Global: the unit's CC map is used for live edits and for knob moves from the unit.
+    {
+        mk::Bytes g ((size_t) mk::globalBytes, 0);
+        for (int i = 0; i < mk::ccMapSize; ++i)
+            g[(size_t) (mk::global::ccMap + i)] = 0xff;   // all off
+        g[(size_t) (mk::global::ccMap + 12)] = 20;        // cutoff on CC 20
+        g[(size_t) mk::global::timbreCc] = 95;
+        g[(size_t) mk::global::sysexFilter] = 0x80;
+        g[(size_t) mk::global::filters] = 0x45;
+        tick (600);
+        sink.sent.clear();
+        proc.readGlobal();
+        tick (20);
+        CHECK (sink.sent.size() == 1 && sink.sent[0] == mk::request (0, mk::globalRequest));
+        const auto m = mk::dump (0, mk::globalDump, g.data(), g.size());
+        proc.receiveForTest (juce::MidiMessage (m.data(), (int) m.size()));
+        proc.applyIncomingForTest();
+        CHECK (proc.getGlobal().size() == (size_t) mk::globalBytes);
+        CHECK (proc.getLiveCc (*mk::params()[(size_t) idx ("t1_cutoff")].def) == 20);
+        CHECK (proc.getLiveCc (*mk::params()[(size_t) idx ("t1_resonance")].def) == -1);
+        tick (100);
+        sink.sent.clear();
+        proc.setValue (idx ("t1_cutoff"), 33);
+        tick (40);
+        CHECK (! sink.sent.empty() && sink.sent.back() == mk::Bytes ({ 0xb0, 20, 33 }));
+        // A parameter whose CC is off goes as a program dump.
+        sink.sent.clear();
+        proc.setValue (idx ("t1_resonance"), 44);
+        tick (600);
+        CHECK (sink.sent.size() == 1 && sink.sent[0].size() == 297);
+        // CC 20 from the unit moves the cutoff; CC 74 no longer does.
+        proc.receiveForTest (juce::MidiMessage::controllerEvent (1, 20, 70));
+        proc.applyIncomingForTest();
+        CHECK (proc.getValue (idx ("t1_cutoff")) == 70 || proc.getValue (idx ("t2_cutoff")) == 70);
+        proc.receiveForTest (juce::MidiMessage::controllerEvent (1, 74, 11));
+        proc.applyIncomingForTest();
+        CHECK (proc.getValue (idx ("t1_cutoff")) != 11 && proc.getValue (idx ("t2_cutoff")) != 11);
+        // Sending the Global: SysEx reception forced on, confirmation awaited, then read back.
+        tick (600);
+        sink.sent.clear();
+        auto edited = proc.getGlobal();
+        edited[(size_t) mk::global::sysexFilter] = 0;
+        edited[(size_t) mk::global::transpose] = 2;
+        CHECK (proc.sendGlobal (edited));
+        tick (20);
+        CHECK (sink.sent.size() == 1 && sink.sent[0].size() == 235 && sink.sent[0][4] == mk::globalDump);
+        if (sink.sent.size() == 1)
+        {
+            const auto back = mk::parse (sink.sent[0].data(), sink.sent[0].size());
+            CHECK (back && (back->data[(size_t) mk::global::sysexFilter] & 0x80) && back->data[(size_t) mk::global::transpose] == 2);
+        }
+        tick (200);
+        CHECK (sink.sent.size() == 1);   // waiting for DATA LOAD COMPLETED
+        const auto ok = mk::request (0, mk::loadCompleted);
+        proc.receiveForTest (juce::MidiMessage (ok.data(), (int) ok.size()));
+        proc.applyIncomingForTest();
+        tick (100);
+        CHECK (sink.sent.size() == 2 && sink.sent[1] == mk::request (0, mk::globalRequest));
+        tick (2000);
+    }
+
     // State round trip, without sending anything.
     {
         juce::MemoryBlock state;

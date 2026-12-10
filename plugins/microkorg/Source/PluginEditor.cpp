@@ -956,6 +956,232 @@ private:
     void textEditorReturnKeyPressed (juce::TextEditor&) override { grabKeyboardFocus(); }
 };
 
+// GLOBAL: the microKORG's global settings (MIDI implementation table 6), read with a Global Dump
+// Request and stored back as a whole Global Dump after a confirmation. Edits stay in the page until
+// SEND. SysEx reception is never switched off from here, or the editor would lose the unit.
+class GlobalPage : public juce::Component
+{
+public:
+    GlobalPage (MkProcessor& p, std::function<void()> close) : proc (p), onClose (std::move (close))
+    {
+        for (auto* b : { &closeBtn, &readBtn, &sendBtn, &revertBtn })
+            addAndMakeVisible (b);
+        closeBtn.onClick = [this] { onClose(); };
+        readBtn.onClick = [this] { edited = false; proc.readGlobal(); };
+        revertBtn.onClick = [this] { edited = false; load(); };
+        sendBtn.onClick = [this] { askSend(); };
+
+        auto combo = [this] (const juce::String& label, juce::StringArray items, std::function<int (const mk::Bytes&)> get,
+                             std::function<void (mk::Bytes&, int)> set) -> Field&
+        {
+            auto* f = fields.add (new Field());
+            f->label = label;
+            f->box.addItemList (items, 1);
+            f->get = std::move (get);
+            f->set = std::move (set);
+            f->box.onChange = [this, f]
+            {
+                if (loading || edit.empty())
+                    return;
+                f->set (edit, f->box.getSelectedItemIndex());
+                edited = true;
+                updateState();
+            };
+            addAndMakeVisible (f->box);
+            return *f;
+        };
+        auto range = [] (int from, int to, std::function<juce::String (int)> text)
+        {
+            juce::StringArray a;
+            for (int v = from; v <= to; ++v)
+                a.add (text (v));
+            return a;
+        };
+        auto bit = [] (int byte, int b)
+        {
+            return std::make_pair<std::function<int (const mk::Bytes&)>, std::function<void (mk::Bytes&, int)>> (
+                [byte, b] (const mk::Bytes& g) { return (g[(size_t) byte] >> b) & 1; },
+                [byte, b] (mk::Bytes& g, int v) { g[(size_t) byte] = (uint8_t) ((g[(size_t) byte] & ~(1 << b)) | ((v & 1) << b)); });
+        };
+        auto ccItems = [range] { juce::StringArray a { "OFF" }; a.addArray (range (0, 95, [] (int v) { return "CC# " + juce::String (v); })); return a; };
+        auto ccGet = [] (int byte) { return [byte] (const mk::Bytes& g) { const int v = mk::global::sbyte (g[(size_t) byte]); return v >= 0 && v <= 95 ? v + 1 : 0; }; };
+        auto ccSet = [] (int byte) { return [byte] (mk::Bytes& g, int i) { g[(size_t) byte] = (uint8_t) (i == 0 ? 0xff : i - 1); }; };
+        namespace gl = mk::global;
+
+        // MIDI
+        combo ("MIDI CHANNEL", range (1, 16, [] (int v) { return juce::String (v); }),
+               [] (const mk::Bytes& g) { return g[(size_t) gl::midiCh] & 0x0f; },
+               [] (mk::Bytes& g, int v) { g[(size_t) gl::midiCh] = (uint8_t) ((g[(size_t) gl::midiCh] & 0xf0) | (v & 0x0f)); }).group = 0;
+        combo ("CLOCK", { "Internal", "External", "Auto" },
+               [] (const mk::Bytes& g) { return juce::jmin (2, g[(size_t) gl::clock] & 3); },
+               [] (mk::Bytes& g, int v) { g[(size_t) gl::clock] = (uint8_t) ((g[(size_t) gl::clock] & ~3) | v); }).group = 0;
+        { auto b = bit (gl::localProtect, 2); combo ("LOCAL CONTROL", { "Off", "On" }, b.first, b.second).group = 0; }
+        { auto b = bit (gl::position, 0); combo ("MIDI POSITION", { "Post KBD", "Pre TG" }, b.first, b.second).group = 0; }
+        combo ("SYNC CONTROL", ccItems(), ccGet (gl::syncCc), ccSet (gl::syncCc)).group = 0;
+        combo ("TIMBRE SELECT CTRL", ccItems(), ccGet (gl::timbreCc), ccSet (gl::timbreCc)).group = 0;
+        // Tuning and keyboard
+        combo ("MASTER TUNE", range (-100, 100, [] (int v) { return juce::String (440.0 + v * 0.1, 1) + " Hz"; }),
+               [] (const mk::Bytes& g) { return juce::jlimit (0, 200, gl::sbyte (g[(size_t) gl::masterTune]) + 100); },
+               [] (mk::Bytes& g, int i) { g[(size_t) gl::masterTune] = (uint8_t) (int8_t) (i - 100); }).group = 1;
+        combo ("TRANSPOSE", range (-12, 12, [] (int v) { return (v > 0 ? "+" : "") + juce::String (v); }),
+               [] (const mk::Bytes& g) { return juce::jlimit (0, 24, gl::sbyte (g[(size_t) gl::transpose]) + 12); },
+               [] (mk::Bytes& g, int i) { g[(size_t) gl::transpose] = (uint8_t) (int8_t) (i - 12); }).group = 1;
+        combo ("VELOCITY CURVE", { "1", "2", "3", "4", "5", "6", "7", "8", "Const" },
+               [] (const mk::Bytes& g) { return juce::jmin (8, (int) g[(size_t) gl::velCurve]); },
+               [] (mk::Bytes& g, int v) { g[(size_t) gl::velCurve] = (uint8_t) v; }).group = 1;
+        combo ("CONST VELOCITY", range (1, 127, [] (int v) { return juce::String (v); }),
+               [] (const mk::Bytes& g) { return juce::jlimit (0, 126, g[(size_t) gl::velValue] - 1); },
+               [] (mk::Bytes& g, int i) { g[(size_t) gl::velValue] = (uint8_t) (i + 1); }).group = 1;
+        // Filters
+        { auto b = bit (gl::filters, 0); combo ("PROGRAM CHANGE", { "Disable", "Enable" }, b.first, b.second).group = 2; }
+        { auto b = bit (gl::filters, 2); combo ("CONTROL CHANGE", { "Disable", "Enable" }, b.first, b.second).group = 2; }
+        { auto b = bit (gl::filters, 6); combo ("PITCH BEND", { "Disable", "Enable" }, b.first, b.second).group = 2; }
+        { auto b = bit (gl::localProtect, 0); combo ("MEMORY PROTECT", { "Off", "On" }, b.first, b.second).group = 2; }
+        // Knob CC map
+        for (int i = 0; i < mk::ccMapSize; ++i)
+            if (i != 36)   // MS2000 sequencer switch: not on the microKORG
+                combo (mk::ccMapLabel (i), ccItems(), ccGet (gl::ccMap + i), ccSet (gl::ccMap + i)).group = 3;
+        load();
+    }
+
+    void poll()
+    {
+        if (proc.getGlobalRevision() != shownRevision && ! edited)
+            load();
+    }
+
+    void resized() override
+    {
+        closeBtn.setBounds (getWidth() - 90, 2, 82, 18);
+        readBtn.setBounds (10, 28, 190, 26);
+        sendBtn.setBounds (206, 28, 190, 26);
+        revertBtn.setBounds (402, 28, 120, 26);
+        int y[4] = { 88, 88 + 6 * 24 + 34, 88 + 10 * 24 + 68, 88 };
+        for (auto* f : fields)
+        {
+            if (f->group < 3)
+            {
+                f->box.setBounds (200, y[f->group], 150, 21);
+                y[f->group] += 24;
+            }
+        }
+        int n = 0;
+        for (auto* f : fields)
+            if (f->group == 3)
+            {
+                const int c = n / 20, r = n % 20;
+                f->box.setBounds (560 + c * 245 + 140, 88 + r * 26, 95, 22);
+                ++n;
+            }
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.setColour (col::secTop);
+        g.fillRect (getLocalBounds());
+        g.setColour (col::secBorder);
+        g.drawRect (getLocalBounds());
+        g.setGradientFill (juce::ColourGradient (col::headTop, 0, 0, col::headBottom, 0, 22, false));
+        g.fillRect (0, 0, getWidth(), 22);
+        g.setColour (juce::Colours::white);
+        g.setFont (font (12.0f));
+        const auto& gl = proc.getGlobal();
+        g.drawText ("GLOBAL SETTINGS   -   " + juce::String (gl.empty() ? "not read yet: READ FROM microKORG" : edited ? "edited, not sent" : "as read from the microKORG"),
+                    10, 0, getWidth() - 110, 22, juce::Justification::centredLeft);
+        const char* titles[] = { "MIDI", "TUNING AND KEYBOARD", "MIDI FILTERS AND PROTECTION", "KNOB CONTROL CHANGES" };
+        const int ty[] = { 64, 64 + 6 * 24 + 34, 64 + 10 * 24 + 68, 64 };
+        for (int s = 0; s < 4; ++s)
+        {
+            const int x = s == 3 ? 560 : 10, w = s == 3 ? getWidth() - 570 : 520;
+            g.setColour (juce::Colour (0xff2b2c2a));
+            g.fillRect (x, ty[s], w, 20);
+            g.setColour (juce::Colours::white);
+            g.setFont (font (11.5f));
+            g.drawText (titles[s], x + 8, ty[s], w - 16, 20, juce::Justification::centredLeft);
+        }
+        g.setFont (font (11.5f));
+        for (auto* f : fields)
+        {
+            const auto b = f->box.getBounds();
+            g.setColour (col::text);
+            if (f->group < 3)
+                g.drawText (f->label, 20, b.getY(), 175, b.getHeight(), juce::Justification::centredLeft);
+            else
+                g.drawText (f->label, b.getX() - 140, b.getY(), 136, b.getHeight(), juce::Justification::centredLeft);
+        }
+        g.setColour (col::dim);
+        g.setFont (font (11.0f, false));
+        const int noteY = ty[2] + 20 + 4 * 24 + 6;
+        g.drawText ("SYSTEM EXCLUSIVE: always enabled (the editor needs it)", 20, noteY, 500, 18, juce::Justification::centredLeft);
+        g.drawText ("The editor uses these control changes for the knobs: OFF = the whole program is sent.", 560, 88 + 20 * 26 + 6, getWidth() - 570, 18, juce::Justification::centredLeft);
+    }
+
+private:
+    struct Field
+    {
+        juce::String label;
+        juce::ComboBox box;
+        int group = 0;
+        std::function<int (const mk::Bytes&)> get;
+        std::function<void (mk::Bytes&, int)> set;
+    };
+    MkProcessor& proc;
+    std::function<void()> onClose;
+    juce::TextButton closeBtn { "CLOSE" }, readBtn { "READ FROM microKORG" }, sendBtn { "SEND TO microKORG..." }, revertBtn { "REVERT" };
+    juce::OwnedArray<Field> fields;
+    mk::Bytes edit;
+    bool edited = false, loading = false;
+    int shownRevision = -1;
+
+    void load()
+    {
+        edit = proc.getGlobal();
+        shownRevision = proc.getGlobalRevision();
+        loading = true;
+        for (auto* f : fields)
+        {
+            f->box.setEnabled (! edit.empty());
+            if (edit.empty())
+                f->box.setSelectedItemIndex (-1, juce::dontSendNotification);
+            else
+                f->box.setSelectedItemIndex (f->get (edit), juce::dontSendNotification);
+        }
+        loading = false;
+        updateState();
+    }
+
+    void updateState()
+    {
+        sendBtn.setEnabled (! edit.empty());
+        sendBtn.setColour (juce::TextButton::buttonColourId, edited ? col::orange : juce::Colour (0xffc9c8c4));
+        revertBtn.setEnabled (edited);
+        repaint();
+    }
+
+    void askSend()
+    {
+        if (edit.empty())
+            return;
+        juce::String extra;
+        const auto& old = proc.getGlobal();
+        if (! old.empty() && (old[(size_t) mk::global::midiCh] & 0x0f) != (edit[(size_t) mk::global::midiCh] & 0x0f))
+            extra << "\nThe MIDI channel changes to " << ((edit[(size_t) mk::global::midiCh] & 0x0f) + 1) << ": the editor follows it.";
+        if ((edit[(size_t) mk::global::filters] & 0x04) == 0)
+            extra << "\nControl change reception off: every edit will go as a whole program.";
+        juce::Component::SafePointer<GlobalPage> safe (this);
+        juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::WarningIcon, "Send the global settings",
+            "Store these global settings in the microKORG?" + extra + "\nThe unit must have MEMORY PROTECT off to accept them.",
+            "Send", "Cancel", this, juce::ModalCallbackFunction::create ([safe] (int ok)
+            {
+                if (safe == nullptr || ok != 1)
+                    return;
+                if (safe->proc.sendGlobal (safe->edit))
+                    safe->edited = false;
+                safe->load();
+            }));
+    }
+};
+
 class MonitorPage : public juce::Component, private juce::Timer
 {
 public:
@@ -1019,6 +1245,9 @@ public:
         library = std::make_unique<LibraryPage> (proc, [this] { library->setVisible (false); });
         addChildComponent (*library);
         library->setBounds (378, 30, 1050, 637);
+        globalPage = std::make_unique<GlobalPage> (proc, [this] { globalPage->setVisible (false); });
+        addChildComponent (*globalPage);
+        globalPage->setBounds (378, 30, 1050, 637);
         monitorPage = std::make_unique<MonitorPage> (proc, [this] { monitorPage->setVisible (false); });
         addChildComponent (*monitorPage);
         monitorPage->setBounds (378, 30, 1050, 637);
@@ -1043,10 +1272,23 @@ public:
         }
         if (library->isVisible())
             library->poll();
+        if (globalPage->isVisible())
+            globalPage->poll();
     }
 
     void setStatus (const juce::String& s) { lcdLine3 = s; lcdUntil = juce::Time::getMillisecondCounter() + 6000; }
-    void showLibrary() { monitorPage->setVisible (false); library->setVisible (true); library->toFront (false); library->refresh(); }
+    void showLibrary() { monitorPage->setVisible (false); globalPage->setVisible (false); library->setVisible (true); library->toFront (false); library->refresh(); }
+    void showGlobal()
+    {
+        monitorPage->setVisible (false);
+        library->setVisible (false);
+        globalPage->setVisible (true);
+        globalPage->toFront (false);
+        if (proc.getGlobal().empty() && proc.isOutputOpen())
+            proc.readGlobal();
+        globalPage->poll();
+    }
+    void showMonitor() { library->setVisible (false); globalPage->setVisible (false); monitorPage->setVisible (true); monitorPage->toFront (false); }
 
     void paint (juce::Graphics& g) override
     {
@@ -1066,7 +1308,7 @@ public:
         g.drawText ("HARDWARE EDITOR & LIBRARIAN", 68, 76, 310, 18, juce::Justification::left);
         g.setFont (font (11.0f, false));
         g.setColour (juce::Colour (0xff777777));
-        g.drawText ("for microKORG  -  v0.1", 68, 94, 300, 14, juce::Justification::left);
+        g.drawText ("for microKORG  -  v0.2", 68, 94, 300, 14, juce::Justification::left);
 
         // Top strip: ports
         auto box = [&g] (juce::Rectangle<int> r, const juce::String& l, const juce::String& v, bool dark)
@@ -1208,7 +1450,7 @@ private:
         juce::ignoreUnused (lib);
 
         auto& gl = sec (72, 550, 148, 95, "GLOBAL / MIDI");
-        add (std::make_unique<ActionButton> ("MIDI MON", false, false, [this] { library->setVisible (false); monitorPage->setVisible (true); monitorPage->toFront (false); }), { 72 + 4, 550 + 30, 70, 50 });
+        add (std::make_unique<ActionButton> ("GLOBAL", false, false, [this] { showGlobal(); }), { 72 + 4, 550 + 30, 70, 50 });
         add (std::make_unique<ActionButton> ("MENU", false, false, [this] { showMenu(); }), { 72 + 74, 550 + 30, 70, 50 });
         juce::ignoreUnused (gl);
 
@@ -1414,6 +1656,7 @@ private:
         m.addItem (5001, "Total recall: send the project sound when the project opens", true, proc.getTotalRecall());
         m.addItem (5002, "Program change on the microKORG: GET it", true, proc.getFollowProgramChange());
         m.addSeparator();
+        m.addItem (5003, "MIDI monitor");
         m.addSubMenu ("Window size", size);
         juce::Component::SafePointer<MkPanel> safe (this);
         m.showMenuAsync ({}, [safe, outDevs, inDevs] (int r)
@@ -1434,6 +1677,7 @@ private:
             }
             else if (r == 5001) p.setTotalRecall (! p.getTotalRecall());
             else if (r == 5002) p.setFollowProgramChange (! p.getFollowProgramChange());
+            else if (r == 5003) safe->showMonitor();
             safe->repaint();
         });
     }
@@ -1446,6 +1690,7 @@ private:
     Steps* steps = nullptr;
     std::unique_ptr<LibraryPage> library;
     std::unique_ptr<MonitorPage> monitorPage;
+    std::unique_ptr<GlobalPage> globalPage;
     juce::String shownName, lcdLine3, shownLcd3;
     int shownTimbre = -1;
     bool shownOut = false;
@@ -1493,3 +1738,4 @@ void MkEditor::timerCallback()
     panel->refresh();
     panel->repaint (juce::Rectangle<int> (1028, 8, 400, 20));
 }
+void MkEditor::showGlobal() { panel->showGlobal(); }
