@@ -752,39 +752,142 @@ int MkProcessor::fillMissingNames (mk::Program* programs, int count)
     return filled;
 }
 
-void MkProcessor::setLibraryFromPrograms (const uint8_t* data, const juce::String& source)
+void MkProcessor::setLibraryFromPrograms (const uint8_t* data, const juce::String& source, int side, const juce::File& file)
 {
+    auto& lib = libs[(size_t) (side & 1)];
     for (int i = 0; i < mk::numPrograms; ++i)
-        std::memcpy (library.programs[(size_t) i].data(), data + i * mk::programBytes, mk::programBytes);
-    fillMissingNames (library.programs.data(), mk::numPrograms);
-    library.valid = true;
-    library.source = source;
+        std::memcpy (lib.programs[(size_t) i].data(), data + i * mk::programBytes, mk::programBytes);
+    fillMissingNames (lib.programs.data(), mk::numPrograms);
+    lib.valid = true;
+    lib.modified = false;
+    lib.source = source;
+    lib.file = file;
+    ++libraryRevision;
     sendChangeMessage();
 }
 
-bool MkProcessor::loadBank (const juce::File& f)
+std::optional<std::array<mk::Program, mk::numPrograms>> MkProcessor::readBank (const juce::File& f)
+{
+    if (f.getSize() > 4 * 1024 * 1024)
+        return std::nullopt;
+    for (const auto& m : readSysexFile (f))
+        if (auto p = mk::parse (m.data(), m.size()))
+            if (p->func == mk::programsDump || p->func == mk::allDump)
+            {
+                std::array<mk::Program, mk::numPrograms> out;
+                for (int i = 0; i < mk::numPrograms; ++i)
+                    std::memcpy (out[(size_t) i].data(), p->data.data() + i * mk::programBytes, mk::programBytes);
+                fillMissingNames (out.data(), mk::numPrograms);
+                return out;
+            }
+    return std::nullopt;
+}
+
+bool MkProcessor::loadBank (const juce::File& f, int side)
 {
     for (const auto& m : readSysexFile (f))
         if (auto p = mk::parse (m.data(), m.size()))
             if (p->func == mk::programsDump || p->func == mk::allDump)
             {
-                setLibraryFromPrograms (p->data.data(), f.getFileNameWithoutExtension());
+                setLibraryFromPrograms (p->data.data(), f.getFileNameWithoutExtension(), side, f);
                 return true;
             }
     return false;
 }
 
-void MkProcessor::auditionLibraryProgram (int slot)
+bool MkProcessor::saveBank (const juce::File& f, int side)
 {
-    if (! library.valid)
+    auto& lib = libs[(size_t) (side & 1)];
+    if (! lib.valid)
+        return false;
+    mk::Bytes data ((size_t) (mk::programBytes * mk::numPrograms));
+    for (int i = 0; i < mk::numPrograms; ++i)
+        std::memcpy (data.data() + i * mk::programBytes, lib.programs[(size_t) i].data(), mk::programBytes);
+    const auto m = mk::dump (channel.load(), mk::programsDump, data.data(), data.size());
+    f.getParentDirectory().createDirectory();
+    if (! f.replaceWithData (m.data(), m.size()))
+        return false;
+    lib.modified = false;
+    lib.source = f.getFileNameWithoutExtension();
+    lib.file = f;
+    ++libraryRevision;
+    sendChangeMessage();
+    return true;
+}
+
+void MkProcessor::copyProgram (const mk::Program& p, int toSide, int toSlot)
+{
+    auto& lib = libs[(size_t) (toSide & 1)];
+    if (! lib.valid)
+    {
+        // An empty bank: start from init programs.
+        for (auto& q : lib.programs)
+            q = mk::initProgram();
+        lib.valid = true;
+        lib.source = "New bank";
+        lib.file = juce::File();
+    }
+    lib.programs[(size_t) (toSlot & 0x7f)] = p;
+    lib.modified = true;
+    ++libraryRevision;
+    sendChangeMessage();
+}
+
+juce::Array<juce::File> MkProcessor::auraBankFolders()
+{
+    juce::Array<juce::File> out;
+    const auto home = juce::File::getSpecialLocation (juce::File::userHomeDirectory);
+    for (const auto& root : { juce::File ("/Library/Audio/Presets/Mystery Islands Music"),
+                              home.getChildFile ("Library/Audio/Presets/Mystery Islands Music"),
+                              home.getChildFile ("Library/Audio/Presets/AURA Plugins"),
+                              home.getChildFile ("Music/AURA Plugins") })
+    {
+        juce::Array<juce::File> dirs;
+        if (root.isDirectory())
+            root.findChildFiles (dirs, juce::File::findDirectories, false);
+        for (const auto& d : dirs)
+            if (d.getFileName().containsIgnoreCase ("microK"))
+            {
+                juce::Array<juce::File> files;
+                d.findChildFiles (files, juce::File::findFiles, true, "*.syx;*.SYX;*.mid");
+                if (! files.isEmpty())
+                    out.add (d);
+            }
+    }
+    return out;
+}
+
+juce::StringArray MkProcessor::getExtraBankFolders()
+{
+    juce::StringArray a;
+    a.addLines (appProperties.getUserSettings()->getValue ("bankFolders"));
+    a.removeEmptyStrings();
+    return a;
+}
+
+void MkProcessor::setExtraBankFolders (const juce::StringArray& a)
+{
+    appProperties.getUserSettings()->setValue ("bankFolders", a.joinIntoString ("\n"));
+    appProperties.saveIfNeeded();
+}
+
+void MkProcessor::auditionLibraryProgram (int slot, int side)
+{
+    const auto& lib = libs[(size_t) (side & 1)];
+    if (! lib.valid)
         return;
+    auditionProgram (lib.programs[(size_t) (slot & 0x7f)], lib.source + " " + mk::slotLabel (slot));
+}
+
+void MkProcessor::auditionProgram (const mk::Program& p, const juce::String& where)
+{
     {
         const juce::SpinLock::ScopedLockType lock (imageLock);
-        image = library.programs[(size_t) (slot & 0x7f)];
+        image = p;
     }
     applyImage();
     sendToUnit();
-    status ("Library " + juce::String (mk::slotLabel (slot)) + " \"" + getProgramName() + "\" in the edit buffer (not written)");
+    status (where + " \"" + getProgramName() + "\" in the edit buffer (not written)");
 }
 
 bool MkProcessor::saveProgramFile (const juce::File& f) const
@@ -925,6 +1028,7 @@ void MkProcessor::handle (const mk::Parsed& p, const juce::MemoryBlock& raw)
                 const auto file = folder.getChildFile ("Backup " + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M-%S") + ".syx");
                 file.replaceWithData (raw.getData(), raw.getSize());
                 library.source = file.getFileNameWithoutExtension();
+                library.file = file;
                 settle (mk::allDump);
                 status ("BACKUP: 128 programs + global saved in " + file.getFileName());
             }
@@ -939,6 +1043,7 @@ void MkProcessor::handle (const mk::Parsed& p, const juce::MemoryBlock& raw)
             if (slot >= 0)
             {
                 library.programs[(size_t) slot] = getProgram();
+                ++libraryRevision;
                 sendChangeMessage();
             }
             settle (mk::writeCompleted);

@@ -56,6 +56,22 @@ int main (int argc, char** argv)
         proc.requestBackup();
         proc.runSenderTick (5000.0);
         feed (mk::dump (0, mk::allDump, all.data(), all.size()));
+        // A second bank on the bottom side.
+        const char* other[] = { "Glass Keys", "Rubber Bass", "Hoover", "Chord Stab", "Air Pad", "Square Lead", "Perc Pluck", "Noise Sweep" };
+        std::vector<uint8_t> bank ((size_t) (mk::programBytes * mk::numPrograms), 0);
+        for (int i = 0; i < 128; ++i)
+        {
+            auto q = mk::initProgram();
+            q[60] = (uint8_t) i;
+            mk::setName (q, std::string (other[i % 8]) + " " + std::to_string (i / 8 + 1));
+            std::memcpy (bank.data() + i * mk::programBytes, q.data(), mk::programBytes);
+        }
+        const auto f = tempData.getChildFile ("Banks/Demo bank.syx");
+        f.getParentDirectory().createDirectory();
+        const auto m = mk::dump (0, mk::programsDump, bank.data(), bank.size());
+        f.replaceWithData (m.data(), m.size());
+        proc.loadBank (f, 1);
+        proc.copyProgram (proc.getLibrary (1).programs[3], 0, 20);
     }
 
     std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());

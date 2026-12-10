@@ -1,3 +1,4 @@
+#include <set>
 #include "PluginEditor.h"
 
 namespace
@@ -422,29 +423,31 @@ private:
 //==============================================================================
 // The library page: the 128 programs of the last backup.
 
-class LibraryPage : public juce::Component
+// BROWSER: two banks of 128 programs, one above the other (top: the microKORG, from the last
+// backup; bottom: any bank file), a bank menu on each, search in every bank file. Click or arrow
+// keys = listen (edit buffer only), drag = copy into a slot (in memory: SAVE BANK), right click =
+// write into the microKORG.
+class LibraryPage : public juce::Component, private juce::TextEditor::Listener
 {
 public:
     LibraryPage (MkProcessor& p, std::function<void()> close) : proc (p), onClose (std::move (close))
     {
-        addAndMakeVisible (closeBtn);
-        addAndMakeVisible (backupBtn);
-        addAndMakeVisible (loadBtn);
-        addAndMakeVisible (saveBtn);
-        addAndMakeVisible (openBtn);
+        setWantsKeyboardFocus (true);
+        for (auto* b : { &closeBtn, &backupBtn, &saveProgBtn, &openProgBtn })
+            addAndMakeVisible (b);
         closeBtn.onClick = [this] { onClose(); };
         backupBtn.onClick = [this] { proc.requestBackup(); };
-        openBtn.onClick = [this]
+        openProgBtn.onClick = [this]
         {
-            chooser = std::make_unique<juce::FileChooser> ("Open a bank or program (.syx)", proc.getDataFolder(), "*.syx");
+            chooser = std::make_unique<juce::FileChooser> ("Open a program (.syx)", proc.getDataFolder().getChildFile ("Programs"), "*.syx");
             chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& c)
             {
                 if (c.getResult().existsAsFile())
                     proc.loadProgramFile (c.getResult());
-                repaint();
+                refresh();
             });
         };
-        saveBtn.onClick = [this]
+        saveProgBtn.onClick = [this]
         {
             const auto folder = proc.getDataFolder().getChildFile ("Programs");
             folder.createDirectory();
@@ -455,24 +458,66 @@ public:
                     proc.saveProgramFile (c.getResult().withFileExtension ("syx"));
             });
         };
-        loadBtn.onClick = [this]
+        for (int side = 0; side < 2; ++side)
         {
-            chooser = std::make_unique<juce::FileChooser> ("Open a bank (.syx)", proc.getDataFolder().getChildFile ("Backups"), "*.syx");
-            chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& c)
-            {
-                if (c.getResult().existsAsFile())
-                    proc.loadBank (c.getResult());
-                repaint();
-            });
-        };
+            bankBtn[side].onClick = [this, side] { bankMenu (side); };
+            saveBankBtn[side].onClick = [this, side] { saveBank (side); };
+            bankBtn[side].setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2b2c2a));
+            bankBtn[side].setColour (juce::TextButton::textColourOffId, col::orange.brighter (0.3f));
+            addAndMakeVisible (bankBtn[side]);
+            addAndMakeVisible (saveBankBtn[side]);
+        }
+        search.setTextToShowWhenEmpty ("search all banks", juce::Colours::grey);
+        search.setFont (font (13.0f, false));
+        search.setJustification (juce::Justification::centredLeft);
+        search.setIndents (8, 0);
+        search.addListener (this);
+        addAndMakeVisible (search);
+        refresh();
+    }
+
+    void refresh()
+    {
+        for (int side = 0; side < 2; ++side)
+        {
+            const auto& lib = proc.getLibrary (side);
+            const auto src = lib.valid ? lib.source : juce::String (side == 0 ? "no backup yet: BACKUP FROM microKORG" : "choose a bank");
+            bankBtn[side].setButtonText (juce::String::fromUTF8 ("\xe2\x96\xbe  ") + src + (lib.modified ? "  *" : ""));
+            saveBankBtn[side].setEnabled (lib.valid);
+            saveBankBtn[side].setColour (juce::TextButton::buttonColourId, lib.modified ? col::orange : juce::Colour (0xffc9c8c4));
+            bankBtn[side].setVisible (side == 0 || ! showingResults());
+            saveBankBtn[side].setVisible (side == 0 || ! showingResults());
+        }
+        shownRevision = proc.getLibraryRevision();
+        repaint();
+    }
+
+    // Called by the panel's timer.
+    void poll()
+    {
+        if (proc.getLibraryRevision() != shownRevision)
+            refresh();
+        else
+            repaint();
     }
 
     void resized() override
     {
-        auto r = getLocalBounds().reduced (10).removeFromBottom (28);
-        for (auto* b : { &backupBtn, &loadBtn, &openBtn, &saveBtn })
-            b->setBounds (r.removeFromLeft (150).reduced (3, 0));
-        closeBtn.setBounds (r.removeFromRight (100));
+        closeBtn.setBounds (getWidth() - 90, 2, 82, 18);
+        int x = 10;
+        for (auto* b : { &backupBtn, &saveProgBtn, &openProgBtn })
+        {
+            const int w = b == &backupBtn ? 190 : 140;
+            b->setBounds (x, 28, w, 26);
+            x += w + 6;
+        }
+        search.setBounds (getWidth() - 330, 28, 320, 26);
+        for (int side = 0; side < 2; ++side)
+        {
+            const auto h = header (side);
+            saveBankBtn[side].setBounds (h.getRight() - 110, h.getY() + 1, 108, h.getHeight() - 2);
+            bankBtn[side].setBounds (h.getX() + 120, h.getY() + 1, h.getWidth() - 240, h.getHeight() - 2);
+        }
     }
 
     void paint (juce::Graphics& g) override
@@ -481,61 +526,434 @@ public:
         g.fillRect (getLocalBounds());
         g.setColour (col::secBorder);
         g.drawRect (getLocalBounds());
-        g.setGradientFill (juce::ColourGradient (col::headTop, 0, 0, col::headBottom, 0, 20, false));
-        g.fillRect (0, 0, getWidth(), 20);
+        g.setGradientFill (juce::ColourGradient (col::headTop, 0, 0, col::headBottom, 0, 22, false));
+        g.fillRect (0, 0, getWidth(), 22);
         g.setColour (juce::Colours::white);
         g.setFont (font (12.0f));
-        const auto& lib = proc.getLibrary();
-        g.drawText ("LIBRARY  -  " + (lib.valid ? lib.source : juce::String ("no backup yet: BACKUP reads the 128 programs")), 0, 0, getWidth(), 20, juce::Justification::centred);
-        if (! lib.valid)
-            return;
-        const int cols = 8, rows = 16;
-        const float cw = (getWidth() - 20) / (float) cols, rh = (getHeight() - 70) / (float) rows;
-        const auto cur = proc.getProgram();
-        for (int i = 0; i < 128; ++i)
+        g.drawText ("BROWSER   -   click: listen    drag: copy into a slot    right click: write into the microKORG", 10, 0, getWidth() - 110, 22, juce::Justification::centredLeft);
+        for (int side = 0; side < 2; ++side)
         {
-            const int c = i / rows, r = i % rows;
-            const juce::Rectangle<float> cell (10 + c * cw, 26 + r * rh, cw - 4, rh - 2);
-            const bool sel = i == hover;
-            g.setColour (sel ? juce::Colour (0xffffe0c8) : juce::Colour (0xffe8e8e5));
-            g.fillRect (cell);
-            g.setFont (font (10.0f));
-            g.setColour (col::dim);
-            g.drawText (juce::String (mk::slotLabel (i)), cell.withWidth (34).translated (3, 0), juce::Justification::centredLeft);
-            const auto& p = lib.programs[(size_t) i];
-            g.setColour (mk::voiceMode (p) == mk::Voice::vocoder ? juce::Colour (0xff3d6a9a) : col::text);
-            g.setFont (font (11.0f, p == cur));
-            g.drawText (juce::String (mk::displayName (p)), cell.withTrimmedLeft (36), juce::Justification::centredLeft);
+            const auto h = header (side);
+            g.setColour (juce::Colour (0xff2b2c2a));
+            g.fillRect (h);
+            g.setColour (side == 0 ? col::orange : juce::Colours::white.withAlpha (0.8f));
+            g.setFont (font (12.0f));
+            if (side == 0)
+                g.drawText ("microKORG", h.withWidth (115).withTrimmedLeft (8), juce::Justification::centredLeft);
+            else if (showingResults())
+                g.drawText ("SEARCH \"" + search.getText().trim() + "\": " + juce::String ((int) hits.size()) + " found"
+                                + (hits.size() > 128 ? juce::String (" (first 128)") : juce::String())
+                                + (hoverFile.isNotEmpty() ? "     " + hoverFile : juce::String()),
+                            h.withTrimmedLeft (8), juce::Justification::centredLeft);
+            else
+                g.drawText ("SOURCE", h.withWidth (115).withTrimmedLeft (8), juce::Justification::centredLeft);
+        }
+        for (int side : { 0, showingResults() ? 2 : 1 })
+            for (int i = 0; i < juce::jmin (count (side), 128); ++i)
+                drawCell (g, { side, i });
+        if (dragging && pressed.valid())
+        {
+            const auto target = itemAt (dragPos);
+            if (target.valid() && target.side != 2)
+            {
+                g.setColour (col::orange);
+                g.drawRect (cell (target).expanded (2.0f), 2.0f);
+            }
+            juce::Rectangle<float> r ((float) dragPos.x + 10, (float) dragPos.y - 12, 190, 24);
+            g.setColour (col::orange.withAlpha (0.92f));
+            g.fillRoundedRectangle (r, 4.0f);
+            g.setColour (juce::Colours::white);
+            g.setFont (font (12.0f));
+            g.drawText (labelOf (pressed) + "  " + nameOf (pressed), r.reduced (8, 0), juce::Justification::centredLeft);
         }
     }
 
-    int cellAt (juce::Point<float> pt) const
+    // ---- mouse and keys ------------------------------------------------------------------
+    void mouseMove (const juce::MouseEvent& e) override
     {
-        const int cols = 8, rows = 16;
-        const float cw = (getWidth() - 20) / (float) cols, rh = (getHeight() - 70) / (float) rows;
-        const int c = (int) ((pt.x - 10) / cw), r = (int) ((pt.y - 26) / rh);
-        if (pt.x < 10 || pt.y < 26 || c < 0 || c >= cols || r < 0 || r >= rows)
-            return -1;
-        return c * rows + r;
-    }
-    void mouseMove (const juce::MouseEvent& e) override { const int h = cellAt (e.position); if (h != hover) { hover = h; repaint(); } }
-    void mouseExit (const juce::MouseEvent&) override { hover = -1; repaint(); }
-    void mouseDown (const juce::MouseEvent& e) override
-    {
-        const int i = cellAt (e.position);
-        if (i >= 0 && proc.getLibrary().valid)
+        const auto h = itemAt (e.getPosition());
+        if (! (h == hover))
         {
-            proc.auditionLibraryProgram (i);
+            hover = h;
+            hoverFile = h.side == 2 ? index[(size_t) hits[(size_t) h.index].file].file.getFileNameWithoutExtension() + " " + mk::slotLabel (hits[(size_t) h.index].slot) : juce::String();
             repaint();
         }
+    }
+    void mouseExit (const juce::MouseEvent&) override { hover = {}; hoverFile = {}; repaint(); }
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        grabKeyboardFocus();
+        const auto it = itemAt (e.getPosition());
+        dragging = false;
+        pressed = {};
+        if (! it.valid())
+            return;
+        if (e.mods.isPopupMenu())
+        {
+            itemMenu (it);
+            return;
+        }
+        selected = it;
+        if (has (it))
+        {
+            pressed = it;
+            audition (it);
+        }
+        repaint();
+    }
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (! pressed.valid() || e.getDistanceFromDragStart() < 6)
+            return;
+        dragging = true;
+        dragPos = e.getPosition();
+        repaint();
+    }
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (dragging && pressed.valid())
+        {
+            const auto target = itemAt (e.getPosition());
+            if (target.valid() && target.side != 2 && ! (target == pressed))
+                copy (pressed, target);
+        }
+        dragging = false;
+        pressed = {};
+        repaint();
+    }
+    bool keyPressed (const juce::KeyPress& k) override
+    {
+        if (! selected.valid())
+            return false;
+        int d = 0;
+        if (k == juce::KeyPress::upKey) d = -1;
+        else if (k == juce::KeyPress::downKey) d = 1;
+        else if (k == juce::KeyPress::leftKey) d = -16;
+        else if (k == juce::KeyPress::rightKey) d = 16;
+        else return false;
+        const int i = selected.index + d;
+        if (i < 0 || i >= juce::jmin (count (selected.side), 128))
+            return true;
+        selected.index = i;
+        if (has (selected))
+            audition (selected);
+        repaint();
+        return true;
     }
 
 private:
     MkProcessor& proc;
     std::function<void()> onClose;
-    juce::TextButton closeBtn { "CLOSE" }, backupBtn { "BACKUP" }, loadBtn { "OPEN BANK..." }, saveBtn { "SAVE PROGRAM..." }, openBtn { "OPEN PROGRAM..." };
+    juce::TextButton closeBtn { "CLOSE" }, backupBtn { "BACKUP FROM microKORG" }, saveProgBtn { "SAVE PROGRAM..." }, openProgBtn { "OPEN PROGRAM..." };
+    juce::TextButton bankBtn[2], saveBankBtn[2] { juce::TextButton ("SAVE BANK..."), juce::TextButton ("SAVE BANK...") };
+    juce::TextEditor search;
     std::unique_ptr<juce::FileChooser> chooser;
-    int hover = -1;
+    int shownRevision = -1;
+
+    // A slot of the top (0) or bottom (1) bank, or a search result (2).
+    struct Item
+    {
+        int side = -1, index = -1;
+        bool valid() const { return side >= 0; }
+        bool operator== (const Item& o) const { return side == o.side && index == o.index; }
+    };
+    Item hover, selected, pressed;
+    bool dragging = false;
+    juce::Point<int> dragPos;
+    juce::String hoverFile;
+
+    using Bank = std::array<mk::Program, mk::numPrograms>;
+    struct Indexed { juce::File file; juce::Time modified; std::shared_ptr<Bank> bank; };
+    std::vector<Indexed> index;
+    struct Hit { int file, slot; };
+    std::vector<Hit> hits;
+
+    // ---- layout ---------------------------------------------------------------------------
+    juce::Rectangle<int> header (int side) const { return { 10, side == 0 ? 60 : 350, getWidth() - 20, 24 }; }
+    juce::Rectangle<int> grid (int side) const { return { 10, header (side).getBottom() + 2, getWidth() - 20, 16 * 16 }; }
+    bool showingResults() const { return search.getText().trim().isNotEmpty(); }
+    int count (int side) const
+    {
+        if (side == 2)
+            return (int) hits.size();
+        return proc.getLibrary (side).valid ? mk::numPrograms : 0;
+    }
+    juce::Rectangle<float> cell (Item it) const
+    {
+        const auto a = grid (it.side == 2 ? 1 : it.side).toFloat();
+        const float w = a.getWidth() / 8.0f, h = a.getHeight() / 16.0f;
+        return { a.getX() + (float) (it.index / 16) * w, a.getY() + (float) (it.index % 16) * h, w - 3.0f, h - 1.0f };
+    }
+    Item itemAt (juce::Point<int> p) const
+    {
+        for (int side : { 0, showingResults() ? 2 : 1 })
+        {
+            const auto a = grid (side == 2 ? 1 : side);
+            if (! a.contains (p))
+                continue;
+            const int c = (p.x - a.getX()) * 8 / a.getWidth(), r = (p.y - a.getY()) * 16 / a.getHeight();
+            const int i = c * 16 + r;
+            // An empty bank still takes drops.
+            if (i >= 0 && i < 128 && (i < count (side) || side != 2))
+                return { side, i };
+        }
+        return {};
+    }
+
+    // ---- data -----------------------------------------------------------------------------
+    const mk::Program* programOf (Item it) const
+    {
+        if (it.side == 2)
+            return it.index < (int) hits.size() ? &(*index[(size_t) hits[(size_t) it.index].file].bank)[(size_t) hits[(size_t) it.index].slot] : nullptr;
+        const auto& lib = proc.getLibrary (it.side);
+        return lib.valid ? &lib.programs[(size_t) it.index] : nullptr;
+    }
+    bool has (Item it) const { return programOf (it) != nullptr; }
+    juce::String nameOf (Item it) const { const auto* p = programOf (it); return p != nullptr ? juce::String (mk::displayName (*p)) : juce::String(); }
+    juce::String labelOf (Item it) const { return mk::slotLabel (it.side == 2 ? hits[(size_t) it.index].slot : it.index); }
+
+    void drawCell (juce::Graphics& g, Item it)
+    {
+        const auto r = cell (it);
+        const auto* p = programOf (it);
+        g.setColour (it == selected ? juce::Colour (0xffffd9c2) : it == hover ? juce::Colour (0xfff2e6dc) : juce::Colour (0xffe8e8e5));
+        g.fillRect (r);
+        g.setFont (font (10.0f));
+        g.setColour (col::dim);
+        g.drawText (labelOf (it), r.withWidth (32).translated (3, 0), juce::Justification::centredLeft);
+        if (p == nullptr)
+            return;
+        const bool vocoder = mk::voiceMode (*p) == mk::Voice::vocoder;
+        g.setColour (vocoder ? juce::Colour (0xff3d6a9a) : mk::getName (*p).empty() ? col::dim : col::text);
+        g.setFont (font (11.5f));
+        g.drawFittedText (nameOf (it), r.withTrimmedLeft (34).withTrimmedRight (2).toNearestInt(), juce::Justification::centredLeft, 1, 0.8f);
+    }
+
+    void audition (Item it)
+    {
+        const auto* p = programOf (it);
+        if (p == nullptr)
+            return;
+        const auto where = it.side == 2 ? index[(size_t) hits[(size_t) it.index].file].file.getFileNameWithoutExtension()
+                                        : proc.getLibrary (it.side).source;
+        proc.auditionProgram (*p, where + " " + labelOf (it));
+    }
+
+    void copy (Item from, Item to)
+    {
+        const auto* p = programOf (from);
+        if (p == nullptr)
+            return;
+        proc.copyProgram (*p, to.side, to.index);
+        selected = to;
+        refresh();
+    }
+
+    void itemMenu (Item it)
+    {
+        juce::PopupMenu m;
+        if (has (it))
+            m.addItem ("Listen (edit buffer, not written)", [this, it] { audition (it); });
+        if (has (it) && it.side != 0)
+            m.addItem ("Copy to the microKORG bank, same slot " + labelOf (it), [this, it] { copy (it, { 0, it.side == 2 ? hits[(size_t) it.index].slot : it.index }); });
+        if (it.side == 0)
+        {
+            m.addSeparator();
+            const auto where = labelOf (it);
+            if (has (it))
+                m.addItem ("Write \"" + nameOf (it) + "\" into the microKORG at " + where + "...", [this, it]
+                {
+                    audition (it);
+                    confirmWrite (it.index, nameOf (it));
+                });
+            m.addItem ("Write the program in edit (\"" + proc.getProgramName() + "\") into the microKORG at " + where + "...", [this, it]
+            {
+                confirmWrite (it.index, proc.getProgramName());
+            });
+        }
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition());
+    }
+
+    void confirmWrite (int slot, const juce::String& what)
+    {
+        juce::Component::SafePointer<LibraryPage> safe (this);
+        juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::WarningIcon, "Write " + juce::String (mk::slotLabel (slot)),
+            "Write \"" + what + "\" into the microKORG at " + mk::slotLabel (slot) + "?\nA copy of the old program goes in Documents/microKORG Editor/Before write.",
+            "Write", "Cancel", this, juce::ModalCallbackFunction::create ([safe, slot] (int ok)
+            {
+                if (safe != nullptr && ok == 1)
+                    safe->proc.writeProgram (slot);
+            }));
+    }
+
+    // ---- banks ----------------------------------------------------------------------------
+    std::vector<std::pair<juce::String, juce::File>> sourceFolders()
+    {
+        std::vector<std::pair<juce::String, juce::File>> f { { "Backups", proc.getDataFolder().getChildFile ("Backups") },
+                                                              { "Banks", proc.getBankFolder() } };
+        for (const auto& a : MkProcessor::auraBankFolders())
+            f.push_back ({ "AURA: " + a.getFileName() + " (read only)", a });
+        for (const auto& s : proc.getExtraBankFolders())
+            f.push_back ({ juce::File (s).getFileName(), juce::File (s) });
+        return f;
+    }
+    static juce::Array<juce::File> bankFiles (const juce::File& folder, bool recursive)
+    {
+        juce::Array<juce::File> files;
+        if (folder.isDirectory())
+            folder.findChildFiles (files, juce::File::findFiles, recursive, "*.syx;*.SYX;*.mid;*.MID");
+        files.sort();
+        return files;
+    }
+
+    void addFolderMenu (juce::PopupMenu& m, const juce::File& folder, int side, int depth)
+    {
+        juce::Array<juce::File> dirs;
+        folder.findChildFiles (dirs, juce::File::findDirectories, false);
+        dirs.sort();
+        for (const auto& d : dirs)
+        {
+            juce::PopupMenu sub;
+            if (depth < 4)
+                addFolderMenu (sub, d, side, depth + 1);
+            if (sub.getNumItems() > 0)
+                m.addSubMenu (d.getFileName(), sub);
+        }
+        auto files = bankFiles (folder, false);
+        if (folder.getFileName() == "Backups")
+            std::reverse (files.begin(), files.end());   // newest first
+        const auto current = proc.getLibrary (side).file;
+        for (const auto& f : files)
+            if (f.getSize() > 30000)   // banks only, not single programs
+                m.addItem (f.getFileNameWithoutExtension(), true, f == current, [this, f, side] { openBank (f, side); });
+    }
+
+    void bankMenu (int side)
+    {
+        juce::PopupMenu m;
+        for (const auto& [name, folder] : sourceFolders())
+        {
+            juce::PopupMenu sub;
+            if (folder.isDirectory())
+                addFolderMenu (sub, folder, side, 0);
+            m.addSubMenu (name, sub, sub.getNumItems() > 0);
+        }
+        m.addSeparator();
+        m.addItem ("Open a bank file...", [this, side] { chooseBank (side); });
+        m.addItem ("Add a folder to this menu...", [this] { addFolder(); });
+        if (! proc.getExtraBankFolders().isEmpty())
+            m.addItem ("Remove the added folders", [this] { proc.setExtraBankFolders ({}); });
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&bankBtn[side]));
+    }
+
+    void openBank (const juce::File& f, int side)
+    {
+        juce::Component::SafePointer<LibraryPage> safe (this);
+        auto doOpen = [safe, f, side]
+        {
+            if (safe == nullptr)
+                return;
+            if (! safe->proc.loadBank (f, side))
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Open bank", f.getFileName() + " holds no microKORG / MS2000 bank.");
+            safe->selected = {};
+            safe->refresh();
+        };
+        if (! proc.getLibrary (side).modified)
+            return doOpen();
+        juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Bank changed",
+            "The copies made into this bank are not saved. Open another bank anyway?", "Open", "Cancel", this,
+            juce::ModalCallbackFunction::create ([doOpen] (int ok) { if (ok == 1) doOpen(); }));
+    }
+
+    void chooseBank (int side)
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Open a bank", proc.getBankFolder().isDirectory() ? proc.getBankFolder() : proc.getDataFolder(), "*.syx;*.mid");
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this, side] (const juce::FileChooser& fc)
+        {
+            if (fc.getResult().existsAsFile())
+                openBank (fc.getResult(), side);
+        });
+    }
+
+    void addFolder()
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Add a folder of banks", juce::File::getSpecialLocation (juce::File::userHomeDirectory));
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories, [this] (const juce::FileChooser& fc)
+        {
+            const auto d = fc.getResult();
+            if (! d.isDirectory())
+                return;
+            auto a = proc.getExtraBankFolders();
+            a.addIfNotAlreadyThere (d.getFullPathName());
+            proc.setExtraBankFolders (a);
+        });
+    }
+
+    void saveBank (int side)
+    {
+        const auto& lib = proc.getLibrary (side);
+        auto name = lib.source.isEmpty() ? juce::String ("microKORG bank") : lib.source;
+        if (name.startsWith ("Backup "))
+            name = "microKORG " + name.substring (7);
+        proc.getBankFolder().createDirectory();
+        chooser = std::make_unique<juce::FileChooser> ("Save the bank", proc.getBankFolder().getChildFile (juce::File::createLegalFileName (name) + ".syx"), "*.syx");
+        chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting, [this, side] (const juce::FileChooser& fc)
+        {
+            const auto f = fc.getResult();
+            if (f == juce::File())
+                return;
+            if (! proc.saveBank (f.withFileExtension (".syx"), side))
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Save bank", "The bank was not saved.");
+            refresh();
+        });
+    }
+
+    // ---- search ---------------------------------------------------------------------------
+    void refreshIndex()
+    {
+        std::vector<Indexed> fresh;
+        for (const auto& [name, folder] : sourceFolders())
+            for (const auto& f : bankFiles (folder, true))
+            {
+                if (fresh.size() >= 600)
+                    break;
+                if (f.getSize() < 30000)
+                    continue;
+                const auto t = f.getLastModificationTime();
+                auto old = std::find_if (index.begin(), index.end(), [&] (const Indexed& i) { return i.file == f && i.modified == t; });
+                if (old != index.end())
+                    fresh.push_back (*old);
+                else if (auto b = proc.readBank (f))
+                    fresh.push_back ({ f, t, std::make_shared<Bank> (*b) });
+            }
+        index = std::move (fresh);
+    }
+
+    void runSearch()
+    {
+        hits.clear();
+        const auto q = search.getText().trim();
+        if (q.isNotEmpty())
+        {
+            refreshIndex();
+            std::set<std::string> seen;   // the same sound in several files: once
+            for (int f = 0; f < (int) index.size(); ++f)
+                for (int s = 0; s < mk::numPrograms; ++s)
+                {
+                    const auto& p = (*index[(size_t) f].bank)[(size_t) s];
+                    const juce::String name (mk::getName (p));
+                    if (name.containsIgnoreCase (q) && seen.insert (mk::soundKey (p) + name.toStdString()).second)
+                        hits.push_back ({ f, s });
+                }
+        }
+        if (selected.side == 2)
+            selected = {};
+        hover = {};
+        refresh();
+    }
+    void textEditorTextChanged (juce::TextEditor&) override { runSearch(); }
+    void textEditorEscapeKeyPressed (juce::TextEditor&) override { search.clear(); runSearch(); grabKeyboardFocus(); }
+    void textEditorReturnKeyPressed (juce::TextEditor&) override { grabKeyboardFocus(); }
 };
 
 class MonitorPage : public juce::Component, private juce::Timer
@@ -624,11 +1042,11 @@ public:
             repaint();
         }
         if (library->isVisible())
-            library->repaint();
+            library->poll();
     }
 
     void setStatus (const juce::String& s) { lcdLine3 = s; lcdUntil = juce::Time::getMillisecondCounter() + 6000; }
-    void showLibrary() { monitorPage->setVisible (false); library->setVisible (true); library->toFront (false); }
+    void showLibrary() { monitorPage->setVisible (false); library->setVisible (true); library->toFront (false); library->refresh(); }
 
     void paint (juce::Graphics& g) override
     {

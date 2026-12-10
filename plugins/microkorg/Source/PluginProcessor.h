@@ -1,5 +1,6 @@
 #pragma once
 #include <map>
+#include <optional>
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -95,11 +96,30 @@ public:
     bool isBusy() const { return busy.load(); }
     juce::String busyText() const;
 
-    // Library: the 128 programs of the last backup (or of a bank file).
-    struct Library { std::array<mk::Program, mk::numPrograms> programs {}; bool valid = false; juce::String source; };
-    const Library& getLibrary() const { return library; }
-    bool loadBank (const juce::File&);
-    void auditionLibraryProgram (int slot);   // into the edit buffer (not written)
+    // Library: two banks of 128 programs on show in the BROWSER. Side 0 = the microKORG (the last
+    // backup, or a bank file), side 1 = any bank file. Copies between them stay in memory until
+    // SAVE BANK; only WRITE changes the unit.
+    struct Library
+    {
+        std::array<mk::Program, mk::numPrograms> programs {};
+        bool valid = false, modified = false;
+        juce::String source;
+        juce::File file;
+    };
+    const Library& getLibrary (int side = 0) const { return libs[(size_t) (side & 1)]; }
+    int getLibraryRevision() const { return libraryRevision; }
+    // The 128 programs of a bank file (4C or 50 dump, .syx or .mid), names filled in where missing.
+    std::optional<std::array<mk::Program, mk::numPrograms>> readBank (const juce::File&);
+    bool loadBank (const juce::File&, int side = 0);
+    bool saveBank (const juce::File&, int side);       // as a Program Data Dump (4C)
+    void copyProgram (const mk::Program&, int toSide, int toSlot);
+    void auditionLibraryProgram (int slot, int side = 0);   // into the edit buffer (not written)
+    void auditionProgram (const mk::Program&, const juce::String& where);
+    juce::File getBankFolder() const { return getDataFolder().getChildFile ("Banks"); }
+    // Folders shown in the bank menus besides Backups and Banks.
+    static juce::Array<juce::File> auraBankFolders();
+    juce::StringArray getExtraBankFolders();
+    void setExtraBankFolders (const juce::StringArray&);
     bool saveProgramFile (const juce::File&) const;
     bool loadProgramFile (const juce::File&);
     juce::File getDataFolder() const;
@@ -168,7 +188,7 @@ private:
     void openPortsFromState();
     void rememberSettings();
     bool isEcho (int cc, int value, double t);
-    void setLibraryFromPrograms (const uint8_t* data, const juce::String& source);
+    void setLibraryFromPrograms (const uint8_t* data, const juce::String& source, int side = 0, const juce::File& file = {});
 
     std::vector<std::atomic<float>*> values;
     std::vector<int> mirror;                    // the value the image holds (sender thread + message thread, imageLock)
@@ -195,7 +215,9 @@ private:
     struct Sent { int cc, value; double t; };
     std::vector<Sent> recentCc;   // queueLock
 
-    Library library;
+    std::array<Library, 2> libs;
+    Library& library = libs[0];
+    int libraryRevision = 0;
 
     juce::CriticalSection inLock;
     std::vector<juce::MemoryBlock> incomingRaw;

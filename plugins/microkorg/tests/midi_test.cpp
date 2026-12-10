@@ -314,6 +314,19 @@ int main()
         CHECK (lib.programs[3][15] == 0x94);   // sound bytes untouched
         CHECK (mk::getName (lib.programs[127]).empty());
         CHECK (mk::displayName (lib.programs[127])[0] == '(');
+        // Two sides: open on the bottom, copy into the top, save the top as a 4C bank.
+        CHECK (other.loadBank (refFolder.getChildFile ("Factory.syx"), 1));
+        CHECK (other.getLibrary (1).valid && mk::getName (other.getLibrary (1).programs[5]) == "Ref 5");
+        CHECK (! other.getLibrary (0).modified);
+        other.copyProgram (other.getLibrary (1).programs[5], 0, 127);
+        CHECK (other.getLibrary (0).modified && mk::getName (other.getLibrary (0).programs[127]) == "Ref 5");
+        const auto saved = refFolder.getChildFile ("Saved.syx");
+        CHECK (other.saveBank (saved, 0) && ! other.getLibrary (0).modified);
+        {
+            const auto b = other.readBank (saved);
+            CHECK (b.has_value() && mk::getName ((*b)[127]) == "Ref 5" && mk::getName ((*b)[100]) == "Ref 100");
+            CHECK (saved.getSize() == 37163);
+        }
         unitFile.deleteFile();
         refFolder.deleteRecursively();
     }
