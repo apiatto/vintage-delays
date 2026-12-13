@@ -1,0 +1,256 @@
+000 Harpsikord  
+001 Hall Strings
+002 InChoirIrie 
+003 BigCityBrass
+004 Stereo Sax  
+005 Acoustic Gtr
+006 Modern Gtr  
+007 Thunder Bass
+008 MiniMoogBass
+009 B3 Mod->Lesl
+010 Phantazia   
+011 ZoundTrax   
+012 Vibe n Me   
+013 Tiki Threat 
+014 Rock Drums 1
+015 Metal Vapor 
+016 Heaven      
+017 Verb Flute  
+018 El. Piano   
+019 F. Horn Sect
+020 Velcty Falls
+021 Stereo Mutes
+022 StoneBs&Hrms
+023 Slap/PopBass
+024 Rap Bass    
+025 Special FX 1
+026 Harmonic Syn
+027 Beyond FM   
+028 Kyoto Forest
+029 Balinesia   
+030 Latin Drums 
+031 Wind Chimes 
+032 Harpsikord  
+033 String Orch.
+034 Human Voices
+035 Baritone Sax
+036 Solo Trumpet
+037 12 String   
+038 Modern Harp 
+039 Str.Bs/Piano
+040 Mythical Pad
+041 PianoBell   
+042 Noh Way!    
+043 Empyrean    
+044 Glocken     
+045 Wide Marimba
+046 Latin Perc. 
+047 Space Bk.Gtr
+048 Grand Piano 
+049 FlangeString
+050 White Veil  
+051 Dark World  
+052 Miles Solos 
+053 SoloTrombone
+054 XprsivEl.Gtr
+055 SpaceBassPad
+056 Dune        
+057 RB`s Wine   
+058 Octave Choir
+059 Gitano      
+060 ThaiBathHse.
+061 MedicineDrum
+062 Radical Drum
+063 Mtlphn Arp 9
+064 Harpsikord  
+065 Isham Strngs
+066 WeAteFlangrs
+067 SpaceClavier
+068 Hard Trmp Am
+069 Ball Game   
+070 Clean Strat 
+071 NozeBass/Pad
+072 Wide Neck   
+073 Space Horn  
+074 Blue Ice    
+075 EmberedTines
+076 Odd Vibes   
+077 Bright Steel
+078 Native Power
+079 Insects     
+080 VibrantPiano
+081 Emperor     
+082 NoiseFree LA
+083 Orch. Brass 
+084 Lo Oct Bones
+085 Synthibell  
+086 SpaceSteel  
+087 Jet **      
+088 Jet  **     
+089 SquarishLead
+090 Synth String
+091 Space Trmpt 
+092 Metal Throat
+093 Light Mallet
+094 Congablock  
+095 Hold&Sample 
+096 Piano Drama 
+097 Punctuate   
+098 Lunar Window
+099 Reedy Keys  
+100 String Swell
+101 Jingle Pad  
+102 Solo Lead   
+103 Buzzy Frets 
+104 Bass & Synth
+105 Gillectro   
+106 Pop Pad     
+107 BanJovi     
+108 Malletumba  
+109 SlipperyBass
+110 Hall2Strgs**
+111 Hall2Link** 
+112 WinstonGrand
+113 STRings     
+114 Sharp Edge  
+115 Uboe        
+116 Vibes/Choir 
+117 Solo Synth 3
+118 Rock Gitaro 
+119 Animal 1 ** 
+120 Animal **   
+121 Bed Tine    
+122 Mr Minister 
+123 Bone Face   
+124 Tremolo Vibe
+125 Dulcimer    
+126 Block Head  
+127 BarberPole  
+128 Wave Orch4V*
+129 Bender Pad  
+130 Film Score  
+131 New Drums   
+132 Big Bass*   
+133 Ice Rink    
+134 MJQ Vibes   
+135 CHARGE*     
+136 Zamfir      
+137 Reverb Perc 
+138 ClassicRhods
+139 Non-Organic 
+140 XyloComb    
+141 SparkleVox  
+142 Schluba     
+143 Flange FX   
+144 Nest Egg    
+145 Sax Flange  
+146 Orch Chimes 
+147 Storm String
+148 Lush Choir  
+149 Brass Organ 
+150 Squeeze Box 
+151 Air Gan     
+152 Dp Purple   
+153 Pearl Tine  
+154 Heavy Syrup 
+155 Softy       
+156 Whisper Keys
+157 ToToPaD     
+158 WhistRimba  
+159 Synth Wave  
+160 Full Pad    
+161 Pluckwhistle
+162 Rimshot C3* 
+163 IMF Piano   
+164  PMF Piano  
+165 Percolate   
+166 GlockenToy  
+167 Very SLOW   
+168 Mallet Flute
+169 Purple House
+170 Bird Bass   
+171 AngularBanjo
+172 Bell Horn   
+173 Cannons     
+174 Calypsynth  
+175 BassAgogo   
+176 Juno String 
+177 Super Pad   
+178 12 Strung   
+179 Carousel    
+180 GuitarFlute 
+181 Pan Pad     
+182 Buzzy       
+183 Syntar      
+184 Ring Bass   
+185 Itchy Choir 
+186 Banana Synth
+187 PnchInThPd  
+188 Mutations4V*
+189 Matrix Bass 
+190 Guitarmic   
+191 Lazer Ray   
+192 Bass & Guit 
+193 Bass & Organ
+194 Bass & Vibe 
+195 5th Lead    
+196 In And Out  
+197 Log         
+198 Synth Pick  
+199 Witches'Hats
+200 TakaSolo    
+201 Sax Object  
+202 Decay Pad   
+203 Cave Drum   
+204 Full Choir  
+205 Flange Drums
+206 Double Pluck
+207 Synth Zing  
+208 Dirty Organ 
+209 PercSynth   
+210 More FX     
+211 Lunar Lander
+212 More Drums  
+213 2002        
+214 Vel-X Fiffs*
+215 Fourth Choir
+216 Clicky Keys 
+217 PercoLead   
+218 OctDisp4V*  
+219 FunQue      
+220 Tow' O' Pow 
+221 SynthyBass  
+222 Synth Guitar
+223 Funky Duo   
+224 Perc-Ah     
+225 SusBass     
+226 Attack Choir
+227 Octave Sax  
+228 Danelectro  
+229 Bass & Flute
+230 12String Ric
+231 Scary Bass  
+232 Velo Strings
+233 Attack Bass 
+234 Slap Sax    
+235 L>R Choir   
+236 Sax & Fifth 
+237 New Choir   
+238 Strum n Hold
+239 Random Sax  
+240 --Roduycz-- 
+241 Detune Sax  
+242 Ice Horns   
+243 Lush Strings
+244   AR    *   
+245     GE*     
+246 Mutations2* 
+247 Mutations3* 
+248 Mutations4* 
+249      shotC3*
+250 OctDisp2*   
+251 OctDisp3*   
+252 --Default-- 
+253      Fifth* 
+254 Big*        
+255     Bass*   
