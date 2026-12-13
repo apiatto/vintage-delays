@@ -217,7 +217,8 @@ int main()
             proc.runSenderTick (t);
             proc.applyIncomingForTest();
         }
-        CHECK (sink.sent.size() == 2);   // version, then the current preset number: no answer to either
+        CHECK (sink.sent.size() == 3);   // version, the current preset number, one retry: no answer
+        CHECK (sink.sent.size() == 3 && sink.sent[2] == pr::requestParam (0, pr::gCurrentPreset));
         CHECK (! proc.isBusy());
         CHECK (! proc.isSoundKnown());
     }

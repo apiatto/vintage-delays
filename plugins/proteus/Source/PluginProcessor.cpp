@@ -455,6 +455,7 @@ void PrProcessor::requestGet()
     if (unitVersion.isEmpty())
         queueRequest (pr::simpleRequest (dev, pr::versionRequest), pVersion, pr::versionData, -1, 1, versionTimeoutMs);
     queueRequest (pr::requestParam (dev, pr::gCurrentPreset), pCurrent, pr::paramValue, pr::gCurrentPreset, 1, paramTimeoutMs);
+    getRetries = 0;
     status ("GET: reading the current preset...");
 }
 
@@ -829,8 +830,24 @@ void PrProcessor::finished (Purpose purpose, bool ok)
             break;
         case pCurrent:
         case pPreset:
-            if (! ok)
+            if (ok)
+                getRetries = 0;
+            else if (getRetries < 1 && isOutputOpen())
+            {
+                // One more try: a request can be lost while the ports are just opening.
+                ++getRetries;
+                const int dev = deviceId.load();
+                if (purpose == pCurrent || readingPreset < 0)
+                    queueRequest (pr::requestParam (dev, pr::gCurrentPreset), pCurrent, pr::paramValue, pr::gCurrentPreset, 1, paramTimeoutMs);
+                else
+                    queueRequest (pr::requestPreset (dev, readingPreset), pPreset, pr::presetData, readingPreset, 1, presetTimeoutMs);
+                status ("GET: no answer, trying again...");
+            }
+            else
+            {
+                getRetries = 0;
                 status ("GET: no answer from the Proteus (port? device ID " + juce::String (deviceId.load()) + "?)");
+            }
             break;
         case pBackup:
         {

@@ -195,6 +195,7 @@ private:
     pr::Preset storedImage {};
     std::vector<juce::MemoryBlock> collected;   // raw messages of a backup / ROM read
     int readingPreset = -1;
+    int getRetries = 0;
 
     std::array<Entry, pr::numPresets> unitLib {};
     std::vector<pr::Preset> fileLib;
