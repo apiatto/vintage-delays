@@ -1,4 +1,4 @@
-// Renders the editor to a PNG: proteus_snapshot out.png [main|ram|rom] [scale]
+// Renders the editor to a PNG: proteus_snapshot out.png [main|ram|rom|mix] [scale]
 // Fills the panel with preset 007 of the RAM backup in testdata (fed through the normal MIDI input
 // path) and the library with that backup. Built only with -DVDC_BUILD_DOC_TOOLS=ON.
 #include "../Source/PluginEditor.h"
@@ -25,21 +25,42 @@ int main (int argc, char** argv)
     const auto msgs = pr::splitSysex (static_cast<const uint8_t*> (mb.getData()), mb.getSize());
     proc.loadBackupFile (backupFile);
 
-    proc.setNowForTest (1000.0);
+    double t = 1000.0;
+    auto tick = [&proc, &t] { t += 100.0; proc.setNowForTest (t); proc.runSenderTick (t); };
+    proc.setNowForTest (t);
     proc.requestGet();
-    proc.runSenderTick (1000.0);
+    tick();
     feed ({ 0xf0, 0x18, 0x04, 0x00, 0x0b, 0x01, '2', '0', '3', 0xf7 });
-    proc.runSenderTick (1100.0);
+    tick();
+    feed (pr::paramMessage (0, pr::gBasicChannel, 4));
+    tick();
     feed (pr::paramMessage (0, pr::gCurrentPreset, 7));
-    proc.runSenderTick (1200.0);
+    tick();
     if (msgs.size() > 7)
         feed (msgs[7]);
+    tick();
     proc.setValue (PrProcessor::paramIndex ("lfo1_rate"), proc.getValue (PrProcessor::paramIndex ("lfo1_rate")));
+    if (page == "mix")
+    {
+        juce::MemoryBlock ms;
+        juce::File (PR_TESTDATA).getChildFile ("master-settings.syx").loadFileAsData (ms);
+        proc.requestMix();
+        tick();
+        for (const auto& m : pr::splitSysex (static_cast<const uint8_t*> (ms.getData()), ms.getSize()))
+            feed (m);
+        tick();
+        proc.applyIncomingForTest();
+    }
 
     std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
     auto* editor = dynamic_cast<PrEditor*> (ed.get());
     editor->setScale100 (100);
     juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+    if (page == "mix")
+    {
+        editor->showMix (true);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+    }
     if (page == "ram" || page == "rom")
     {
         editor->showLibraryTab (page == "ram" ? 0 : 1);

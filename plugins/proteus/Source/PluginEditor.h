@@ -18,6 +18,7 @@ public:
     void resized() override;
     void setScale100 (int);
     void showLibraryTab (int tab);   // 0 RAM, 1 ROM, 2 FILE (also for the snapshot tool)
+    void showMix (bool);
 
     static constexpr int panelWidth = 1500, panelHeight = 1000;
 
