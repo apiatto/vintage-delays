@@ -89,6 +89,20 @@ public:
     void requestBackup();              // RAM 0-255 into a dated file
     void requestRomNames();            // ROM 256-383, for the library
     void storePreset (int slot);       // RAM slot 0-255, after a confirmation in the panel
+
+    // Multitimbral mix: the 16 channels as the unit holds them (Master menu). Read with requestMix
+    // (one master settings request); a change goes out at once. 257-259 act on the channel chosen
+    // with 256, so a change on another channel is framed by 256 = that channel ... 256 = edit channel.
+    struct MixChannel { int enable = 1, preset = 0, volume = 127, pan = 0, out = 0, program = 1; };
+    enum class MixField { enable, preset, volume, pan, out, program };
+    void requestMix();
+    bool isMixKnown() const { return mixKnown; }
+    const std::array<MixChannel, 16>& getMix() const { return mix; }
+    void setMixValue (int channel, MixField, int value);
+    // The channel whose preset the panel edits: the unit's basic channel (256), as on its panel.
+    int getEditChannel() const { return editChannel.load(); }
+    void setEditChannel (int channel);   // then reads that channel's preset
+    int getMixRevision() const { return mixRevision; }
     bool isBusy() const { return busy.load(); }
 
     // Library: names and presets of the 384 locations (RAM from the last backup, ROM once read),
@@ -126,7 +140,7 @@ public:
     static constexpr double gapAfterParamMs = 12.0, gapAfterPresetMs = 80.0;
     static constexpr double quietAfterInputMs = 20.0;
 
-    enum Purpose { pNone, pCurrent, pPreset, pBackup, pRom, pStoreBefore, pStoreVerify, pVersion };
+    enum Purpose { pNone, pCurrent, pPreset, pBackup, pRom, pStoreBefore, pStoreVerify, pVersion, pChannel, pMix };
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
@@ -148,7 +162,7 @@ private:
         int expectCount = 1;
         double timeoutMs = 0.0;
     };
-    void push (Out);
+    bool push (Out);   // false when it replaced a value still waiting
     void queueLive (int paramNumber, int value);
     void queueRequest (const pr::Bytes&, Purpose, uint8_t cmd, int number, int count, double timeoutMs);
     void processDirty();
@@ -165,6 +179,8 @@ private:
     void openPortsFromState();
     void rememberSettings();
     void loadLatestBackup();
+    void applyPairs (const std::vector<std::pair<int, int>>&);
+    bool queueValue (int param, int value, int key);
 
     std::vector<std::atomic<float>*> values;
     std::vector<int> mirror;
@@ -196,6 +212,11 @@ private:
     std::vector<juce::MemoryBlock> collected;   // raw messages of a backup / ROM read
     int readingPreset = -1;
     int getRetries = 0;
+
+    std::array<MixChannel, 16> mix {};
+    bool mixKnown = false;
+    int mixRevision = 0;
+    std::atomic<int> editChannel { 0 };
 
     std::array<Entry, pr::numPresets> unitLib {};
     std::vector<pr::Preset> fileLib;

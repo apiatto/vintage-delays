@@ -467,6 +467,243 @@ private:
     juce::TextEditor text;
     int shown = -1;
 };
+
+// The channel whose preset the panel edits (the unit's basic channel, as on its front panel).
+class ChannelBox : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    explicit ChannelBox (PrProcessor& p) : proc (p) { setTooltip ("The MIDI channel whose preset the panel edits (the Proteus basic channel)"); }
+    void refresh() { if (proc.getEditChannel() != last) { last = proc.getEditChannel(); repaint(); } }
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat();
+        g.setColour (col::dim);
+        g.setFont (font (9.5f));
+        g.drawText ("EDIT CHANNEL", r.removeFromTop (13), juce::Justification::centred);
+        drawLcdBox (g, r.withSizeKeepingCentre (r.getWidth(), juce::jmin (24.0f, r.getHeight())), "CH " + juce::String (proc.getEditChannel() + 1).paddedLeft ('0', 2), false);
+    }
+    void mouseDown (const juce::MouseEvent&) override
+    {
+        juce::PopupMenu m;
+        const auto& mix = proc.getMix();
+        for (int i = 0; i < 16; ++i)
+        {
+            juce::String t = "Channel " + juce::String (i + 1);
+            if (proc.isMixKnown())
+                t << "   " << pr::presetLabel (mix[(size_t) i].preset) << " " << presetName (mix[(size_t) i].preset);
+            m.addItem (i + 1, t, true, i == proc.getEditChannel());
+        }
+        juce::Component::SafePointer<ChannelBox> safe (this);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [safe] (int r)
+        {
+            if (safe != nullptr && r > 0)
+                safe->proc.setEditChannel (r - 1);
+        });
+    }
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w) override
+    {
+        if (std::abs (w.deltaY) > 0.0f)
+            proc.setEditChannel (juce::jlimit (0, 15, proc.getEditChannel() + (w.deltaY > 0 ? 1 : -1)));
+    }
+    juce::String presetName (int n) const
+    {
+        const auto& lib = proc.getUnitLibrary();
+        return (n >= 0 && n < pr::numPresets && lib[(size_t) n].valid) ? juce::String (pr::trimmed (pr::presetName (lib[(size_t) n].preset))) : juce::String();
+    }
+
+private:
+    PrProcessor& proc;
+    int last = -1;
+};
+
+// MIX: the 16 channels of the unit, as in its Master menu. Click the ON and PROG CHG boxes, drag or
+// wheel the numbers, click PRESET or OUTPUT for a menu, click EDIT to edit that channel's preset.
+class MixPage : public juce::Component, private juce::Timer
+{
+public:
+    explicit MixPage (PrProcessor& p) : proc (p) { startTimerHz (10); }
+
+    std::function<void()> onClose;
+
+    void visibilityChanged() override
+    {
+        if (isVisible() && ! proc.isMixKnown() && proc.isOutputOpen())
+            proc.requestMix();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (col::bg);
+        auto r = getLocalBounds().reduced (12, 6);
+        g.setColour (col::sec);
+        g.fillRoundedRectangle (r.toFloat(), 4.0f);
+        g.setColour (col::line);
+        g.drawRoundedRectangle (r.toFloat(), 4.0f, 1.0f);
+        g.setColour (juce::Colours::white);
+        g.setFont (font (13.0f));
+        g.drawText ("MIX  16 CHANNELS", 34, 14, 300, 22, juce::Justification::centredLeft);
+        g.setColour (col::dim);
+        g.setFont (font (10.5f, false));
+        g.drawText ("Channels play separately only with MIDI MODE = Multi (Master menu). Changes go to the unit at once.",
+                    300, 14, 760, 22, juce::Justification::centredLeft);
+        drawButton (g, readRect, "READ MIX");
+        drawButton (g, closeRect, "CLOSE");
+
+        g.setFont (font (9.5f));
+        const char* heads[] = { "CH", "EDIT", "ON", "PRESET", "VOLUME", "PAN", "OUTPUT", "PROG CHG" };
+        for (int c = 0; c < 8; ++c)
+            g.drawText (heads[c], colRect (c, -1), juce::Justification::centred);
+
+        const auto& mix = proc.getMix();
+        const bool known = proc.isMixKnown();
+        const int edit = proc.getEditChannel();
+        for (int row = 0; row < 16; ++row)
+        {
+            const auto& m = mix[(size_t) row];
+            if (row == edit)
+            {
+                g.setColour (col::lcd.withAlpha (0.07f));
+                g.fillRect (juce::Rectangle<int> (24, rowY (row) - 2, getWidth() - 48, rowH));
+            }
+            g.setColour (col::text);
+            g.setFont (font (14.0f));
+            g.drawText (juce::String (row + 1), colRect (0, row), juce::Justification::centred);
+            auto pill = colRect (1, row).toFloat().reduced (4, 4);
+            g.setColour (row == edit ? col::lcd : col::line);
+            g.drawRoundedRectangle (pill, 3.0f, 1.0f);
+            if (row == edit) { g.setColour (col::lcd.withAlpha (0.25f)); g.fillRoundedRectangle (pill, 3.0f); }
+            g.setColour (row == edit ? col::lcd : col::dim);
+            g.setFont (font (10.0f));
+            g.drawText ("EDIT", pill, juce::Justification::centred);
+            if (! known)
+                continue;
+            drawLcdBox (g, colRect (2, row).toFloat().reduced (2, 4), m.enable ? "On" : "Off", m.enable == 0);
+            const auto& lib = proc.getUnitLibrary();
+            juce::String name = (m.preset >= 0 && m.preset < pr::numPresets && lib[(size_t) m.preset].valid)
+                                  ? juce::String (pr::trimmed (pr::presetName (lib[(size_t) m.preset].preset))) : juce::String();
+            drawLcdBox (g, colRect (3, row).toFloat().reduced (2, 4), juce::String (pr::presetLabel (m.preset)) + "  " + name, m.enable == 0, juce::Justification::centredLeft);
+            drawLcdBox (g, colRect (4, row).toFloat().reduced (2, 4), juce::String (m.volume), m.enable == 0);
+            drawLcdBox (g, colRect (5, row).toFloat().reduced (2, 4), m.pan == 0 ? "0" : (m.pan > 0 ? "R" + juce::String (m.pan) : "L" + juce::String (-m.pan)), m.enable == 0);
+            drawLcdBox (g, colRect (6, row).toFloat().reduced (2, 4), pr::channelOutputs()[(size_t) juce::jlimit (0, 3, m.out)], m.enable == 0, juce::Justification::centredLeft);
+            drawLcdBox (g, colRect (7, row).toFloat().reduced (2, 4), m.program ? "On" : "Off", m.enable == 0);
+        }
+        if (! known)
+        {
+            g.setColour (col::dim);
+            g.setFont (font (13.0f, false));
+            g.drawText (proc.isOutputOpen() ? "READ MIX reads the 16 channels from the Proteus" : "No MIDI output: choose the Proteus port in SETUP",
+                        getLocalBounds().withTrimmedTop (60), juce::Justification::centred);
+        }
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        const auto pos = e.getPosition();
+        if (readRect.contains (pos)) { proc.requestMix(); return; }
+        if (closeRect.contains (pos)) { if (onClose) onClose(); return; }
+        int row = -1, c = -1;
+        hit (pos, row, c);
+        if (row < 0)
+            return;
+        if (c == 1) { proc.setEditChannel (row); if (onClose) onClose(); return; }
+        if (! proc.isMixKnown())
+            return;
+        const auto& m = proc.getMix()[(size_t) row];
+        dragRow = row; dragCol = c; dragY = (float) pos.y;
+        dragStart = c == 4 ? m.volume : (c == 5 ? m.pan : 0);
+        if (c == 2) proc.setMixValue (row, PrProcessor::MixField::enable, m.enable ? 0 : 1);
+        else if (c == 7) proc.setMixValue (row, PrProcessor::MixField::program, m.program ? 0 : 1);
+        else if (c == 3) presetMenu (row);
+        else if (c == 6)
+        {
+            juce::PopupMenu menu;
+            for (int i = 0; i < 4; ++i)
+                menu.addItem (i + 1, pr::channelOutputs()[(size_t) i], true, i == m.out);
+            juce::Component::SafePointer<MixPage> safe (this);
+            menu.showMenuAsync ({}, [safe, row] (int r) { if (safe != nullptr && r > 0) safe->proc.setMixValue (row, PrProcessor::MixField::out, r - 1); });
+        }
+    }
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (dragRow < 0 || (dragCol != 4 && dragCol != 5))
+            return;
+        const float dy = dragY - e.position.y;
+        if (dragCol == 4)
+            proc.setMixValue (dragRow, PrProcessor::MixField::volume, dragStart + juce::roundToInt (dy / 2.0f));
+        else
+            proc.setMixValue (dragRow, PrProcessor::MixField::pan, dragStart + juce::roundToInt (dy / 12.0f));
+    }
+    void mouseUp (const juce::MouseEvent&) override { dragRow = -1; }
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
+    {
+        int row = -1, c = -1;
+        hit (e.getPosition(), row, c);
+        if (row < 0 || ! proc.isMixKnown() || std::abs (w.deltaY) <= 0.0f)
+            return;
+        const int d = w.deltaY > 0 ? 1 : -1;
+        const auto& m = proc.getMix()[(size_t) row];
+        if (c == 4) proc.setMixValue (row, PrProcessor::MixField::volume, m.volume + d);
+        else if (c == 5) proc.setMixValue (row, PrProcessor::MixField::pan, m.pan + d);
+        else if (c == 3) proc.setMixValue (row, PrProcessor::MixField::preset, juce::jlimit (0, pr::numPresets - 1, m.preset + d));
+    }
+
+private:
+    static constexpr int rowH = 44, top = 70;
+    static int rowY (int row) { return top + row * rowH; }
+    juce::Rectangle<int> colRect (int c, int row) const
+    {
+        static const int xs[] = { 30, 100, 190, 290, 760, 880, 1000, 1180 };
+        static const int ws[] = { 60, 80, 80, 450, 100, 100, 160, 100 };
+        if (row < 0)
+            return { xs[c], top - 20, ws[c], 16 };
+        return { xs[c], rowY (row), ws[c], rowH - 4 };
+    }
+    void hit (juce::Point<int> p, int& row, int& c) const
+    {
+        row = c = -1;
+        if (p.y < top || p.y >= rowY (16))
+            return;
+        const int r = (p.y - top) / rowH;
+        for (int i = 0; i < 8; ++i)
+            if (colRect (i, r).contains (p)) { row = r; c = i; return; }
+    }
+    static void drawButton (juce::Graphics& g, juce::Rectangle<int> r, const juce::String& t)
+    {
+        g.setColour (juce::Colour (0xff2c2d31));
+        g.fillRoundedRectangle (r.toFloat(), 3.0f);
+        g.setColour (col::line);
+        g.drawRoundedRectangle (r.toFloat(), 3.0f, 1.0f);
+        g.setColour (col::text);
+        g.setFont (font (11.0f));
+        g.drawText (t, r, juce::Justification::centred);
+    }
+    void presetMenu (int row)
+    {
+        const auto& lib = proc.getUnitLibrary();
+        const int cur = proc.getMix()[(size_t) row].preset;
+        juce::PopupMenu menu;
+        for (int b = 0; b < pr::numPresets / 32; ++b)
+        {
+            juce::PopupMenu sub;
+            for (int n = b * 32; n < b * 32 + 32; ++n)
+                sub.addItem (n + 1, juce::String (pr::presetLabel (n)) + "  " + (lib[(size_t) n].valid ? juce::String (pr::trimmed (pr::presetName (lib[(size_t) n].preset))) : juce::String()), true, n == cur);
+            menu.addSubMenu (juce::String (pr::presetLabel (b * 32)) + "-" + juce::String (pr::presetLabel (b * 32 + 31)) + (b < 8 ? "  RAM" : "  ROM"), sub, true, nullptr, cur / 32 == b);
+        }
+        juce::Component::SafePointer<MixPage> safe (this);
+        menu.showMenuAsync ({}, [safe, row] (int r) { if (safe != nullptr && r > 0) safe->proc.setMixValue (row, PrProcessor::MixField::preset, r - 1); });
+    }
+    void timerCallback() override
+    {
+        if (! isVisible()) return;
+        const int rev = proc.getMixRevision() * 32 + proc.getEditChannel() + (proc.isMixKnown() ? 16 : 0);
+        if (rev != shown) { shown = rev; repaint(); }
+    }
+
+    PrProcessor& proc;
+    juce::Rectangle<int> readRect { 1240, 12, 110, 26 }, closeRect { 1360, 12, 110, 26 };
+    int dragRow = -1, dragCol = -1, dragStart = 0, shown = -1;
+    float dragY = 0.0f;
+};
 } // namespace
 
 //==============================================================================
@@ -474,7 +711,7 @@ private:
 class PrPanel : public juce::Component, public juce::SettableTooltipClient
 {
 public:
-    explicit PrPanel (PrProcessor& p) : proc (p), keyRanges (p), library (p), monitor (p)
+    explicit PrPanel (PrProcessor& p) : proc (p), keyRanges (p), library (p), monitor (p), channelBox (p), mixPage (p)
     {
         setSize (PrEditor::panelWidth, PrEditor::panelHeight);
         buildToolbar();
@@ -491,6 +728,10 @@ public:
         library.setBounds (24, 428, 256, 560);
         sections.push_back ({ { 12, 404, 280, 588 }, "LIBRARY", col::dim });
 
+        addChildComponent (mixPage);
+        mixPage.setBounds (0, 162, getWidth(), getHeight() - 162);
+        mixPage.onClose = [this] { mixPage.setVisible (false); };
+
         addChildComponent (monitor);
         monitor.setBounds (0, 118, getWidth(), getHeight() - 118);
     }
@@ -502,6 +743,7 @@ public:
         for (auto* e : envs) e->refresh();
         keyRanges.refresh();
         library.refresh();
+        channelBox.refresh();
         const auto name = proc.getPresetName();
         if (! nameTyped && nameEdit.getText() != name)
             nameEdit.setText (name, false);
@@ -516,6 +758,7 @@ public:
     }
 
     void showLibraryTab (int t) { library.setTab (t); }
+    void showMix (bool b) { mixPage.setVisible (b); if (b) mixPage.toFront (false); }
 
     void paint (juce::Graphics& g) override
     {
@@ -691,6 +934,7 @@ private:
         button ("SAVE .SYX", ActionButton::normal, next (86), [this] { save(); });
         button ("BACKUP RAM", ActionButton::normal, next (98), [this] { proc.requestBackup(); });
         button ("READ ROM", ActionButton::normal, next (86), [this] { proc.requestRomNames(); });
+        button ("MIX", ActionButton::normal, next (52), [this] { showMix (! mixPage.isVisible()); });
         button ("SETUP", ActionButton::normal, next (68), [this] { setupMenu(); });
         statusRect = { x + 8, 121, 1196 - x - 8, 38 };
     }
@@ -726,6 +970,8 @@ private:
         box ("pressure_amt", { 200, 288, 80, 38 }, "Pressure");
         box ("key_lo", { 24, 336, 80, 38 }, "Key low");
         box ("key_hi", { 112, 336, 80, 38 }, "Key high");
+        addAndMakeVisible (channelBox);
+        channelBox.setBounds (200, 336, 80, 38);
     }
 
     void buildLayer (int layer, juce::Rectangle<int> s)
@@ -944,6 +1190,8 @@ private:
     KeyRanges keyRanges;
     Library library;
     Monitor monitor;
+    ChannelBox channelBox;
+    MixPage mixPage;
     juce::TextEditor nameEdit;
     bool nameTyped = false;
     std::vector<Section> sections;
@@ -961,7 +1209,12 @@ PrEditor::PrEditor (PrProcessor& p) : AudioProcessorEditor (p), proc (p)
     panel = std::make_unique<PrPanel> (p);
     addAndMakeVisible (*panel);
     proc.addChangeListener (this);
-    setScale100 (proc.getEditorScale100());
+    const int savedScale = proc.getEditorScale100();   // read before any resized() stores a size
+    // The window can be dragged to any size from 50% to 150%; the panel keeps its proportions.
+    setResizable (true, true);
+    setResizeLimits (panelWidth / 2, panelHeight / 2, panelWidth * 3 / 2, panelHeight * 3 / 2);
+    getConstrainer()->setFixedAspectRatio ((double) panelWidth / (double) panelHeight);
+    setScale100 (savedScale);
     startTimerHz (20);
 }
 
@@ -970,14 +1223,19 @@ PrEditor::~PrEditor() { proc.removeChangeListener (this); }
 void PrEditor::setScale100 (int s)
 {
     s = juce::jlimit (50, 150, s);
-    proc.setEditorScale100 (s);
-    const float k = s / 100.0f;
-    panel->setTransform (juce::AffineTransform::scale (k));
-    setSize (juce::roundToInt (panelWidth * k), juce::roundToInt (panelHeight * k));
+    setSize (juce::roundToInt (panelWidth * s / 100.0f), juce::roundToInt (panelHeight * s / 100.0f));
 }
 
 void PrEditor::showLibraryTab (int t) { panel->showLibraryTab (t); }
+void PrEditor::showMix (bool b) { panel->showMix (b); }
 void PrEditor::paint (juce::Graphics& g) { g.fillAll (col::bg); }
-void PrEditor::resized() {}
+void PrEditor::resized()
+{
+    if (getWidth() <= 0)
+        return;
+    const float k = juce::jlimit (0.5f, 1.5f, (float) getWidth() / (float) panelWidth);
+    panel->setTransform (juce::AffineTransform::scale (k));
+    proc.setEditorScale100 (juce::roundToInt (k * 100.0f));
+}
 void PrEditor::changeListenerCallback (juce::ChangeBroadcaster*) { panel->repaint(); }
 void PrEditor::timerCallback() { panel->refreshAll(); }

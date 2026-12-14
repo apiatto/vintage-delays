@@ -137,14 +137,23 @@ int main()
         t += 40.0;
         proc.setNowForTest (t);
         proc.runSenderTick (t);
-        CHECK (sink.sent.size() == 2 && sink.sent[1] == pr::requestParam (0, pr::gCurrentPreset));
+        CHECK (sink.sent.size() == 2 && sink.sent[1] == pr::requestParam (0, pr::gBasicChannel));
         t += 10.0;
         proc.setNowForTest (t);
-        feed (pr::paramMessage (0, pr::gCurrentPreset, 7));
+        feed (pr::paramMessage (0, pr::gBasicChannel, 4));
+        CHECK (proc.getEditChannel() == 4);
         t += 40.0;
         proc.setNowForTest (t);
         proc.runSenderTick (t);
-        CHECK (sink.sent.size() == 3 && sink.sent[2] == pr::requestPreset (0, 7));
+        CHECK (sink.sent.size() == 3 && sink.sent[2] == pr::requestParam (0, pr::gCurrentPreset));
+        t += 10.0;
+        proc.setNowForTest (t);
+        feed (pr::paramMessage (0, pr::gCurrentPreset, 7));
+        CHECK (proc.getMix()[4].preset == 7);
+        t += 40.0;
+        proc.setNowForTest (t);
+        proc.runSenderTick (t);
+        CHECK (sink.sent.size() == 4 && sink.sent[3] == pr::requestPreset (0, 7));
         t += 10.0;
         proc.setNowForTest (t);
         feed (backup[7]);
@@ -155,7 +164,7 @@ int main()
         t += 100.0;
         proc.setNowForTest (t);
         proc.runSenderTick (t);
-        CHECK (sink.sent.size() == 3);   // reading sends nothing back
+        CHECK (sink.sent.size() == 4);   // reading sends nothing back
 
         // A panel edit: one Parameter Value; a newer value replaces one still waiting.
         sink.sent.clear();
@@ -210,15 +219,15 @@ int main()
         proc.setNowForTest (0.0);
         proc.requestGet();
         double t = 100.0;
-        for (int i = 0; i < 300; ++i)
+        for (int i = 0; i < 500; ++i)
         {
             t += 10.0;
             proc.setNowForTest (t);
             proc.runSenderTick (t);
             proc.applyIncomingForTest();
         }
-        CHECK (sink.sent.size() == 3);   // version, the current preset number, one retry: no answer
-        CHECK (sink.sent.size() == 3 && sink.sent[2] == pr::requestParam (0, pr::gCurrentPreset));
+        CHECK (sink.sent.size() == 4);   // version, basic channel, current preset, one retry: no answer
+        CHECK (sink.sent.size() == 4 && sink.sent[3] == pr::requestParam (0, pr::gCurrentPreset));
         CHECK (! proc.isBusy());
         CHECK (! proc.isSoundKnown());
     }
@@ -336,6 +345,76 @@ int main()
         again.stopSenderThreadForTest();
         CHECK (files.size() == 1 && again.loadBackupFile (files[0]));
         CHECK (again.getUnitLibrary()[200].valid && again.getUnitLibrary()[200].preset == presetOf (200));
+    }
+
+    // MIX: the master settings of the unit (13/12/2026) fill the 16 channels; changes go out framed.
+    {
+        PrProcessor proc;
+        proc.stopSenderThreadForTest();
+        Sink sink;
+        proc.setMidiOutputForTest ([&sink] (const juce::MidiMessage& m) { sink (m); });
+        double t = 10.0;
+        proc.setNowForTest (t);
+        proc.requestMix();
+        proc.runSenderTick (t);
+        CHECK (sink.sent.size() == 1 && sink.sent[0] == pr::simpleRequest (0, pr::masterRequest));
+        const auto master = fileMessages ("master-settings.syx");
+        CHECK (master.size() == 3);
+        for (const auto& m : master)
+        {
+            const auto p = pr::parse (m.data(), m.size());
+            CHECK (p && p->cmd == pr::paramValue && p->pairs.size() > 10);
+            t += 30.0;
+            proc.setNowForTest (t);
+            proc.receiveForTest (juce::MidiMessage (m.data(), (int) m.size()));
+            proc.applyIncomingForTest();
+        }
+        t += 30.0;
+        proc.setNowForTest (t);
+        proc.runSenderTick (t);
+        proc.applyIncomingForTest();
+        CHECK (proc.isMixKnown() && ! proc.isBusy());
+        const auto& mx = proc.getMix();
+        CHECK (proc.getEditChannel() == 4);   // the dump ends with the basic channel
+        CHECK (mx[0].volume == 94 && mx[0].pan == 0 && mx[0].preset == 5);
+        CHECK (mx[3].volume == 95 && mx[3].pan == -7 && mx[3].preset == 70);
+        CHECK (mx[13].pan == 7 && mx[13].preset == 0);
+        CHECK (mx[15].enable == 0 && mx[14].enable == 1);
+        CHECK (mx[0].out == 0 && mx[9].out == 1 && mx[15].out == 2);
+
+        // Volume of channel 2 (not the edit channel): 256 = 1, 257, 256 = 4.
+        sink.sent.clear();
+        proc.setMixValue (1, PrProcessor::MixField::volume, 100);
+        proc.setMixValue (1, PrProcessor::MixField::volume, 101);   // replaces the one waiting
+        for (int i = 0; i < 20; ++i) { t += 20.0; proc.runSenderTick (t); }
+        CHECK (sink.sent.size() == 3);
+        if (sink.sent.size() == 3)
+        {
+            CHECK (sink.sent[0] == pr::paramMessage (0, pr::gBasicChannel, 1));
+            CHECK (sink.sent[1] == pr::paramMessage (0, pr::gChanVolume, 101));
+            CHECK (sink.sent[2] == pr::paramMessage (0, pr::gBasicChannel, 4));
+        }
+        // Output of channel 16: one parameter of its own.
+        sink.sent.clear();
+        proc.setMixValue (15, PrProcessor::MixField::out, 1);
+        for (int i = 0; i < 5; ++i) { t += 20.0; proc.runSenderTick (t); }
+        CHECK (sink.sent.size() == 1 && sink.sent[0] == pr::paramMessage (0, pr::gChanOut + 15, 1));
+        // Preset of the edit channel: no framing, then the preset is read.
+        sink.sent.clear();
+        proc.setMixValue (4, PrProcessor::MixField::preset, 12);
+        for (int i = 0; i < 5; ++i) { t += 20.0; proc.runSenderTick (t); }
+        CHECK (sink.sent.size() == 2 && sink.sent[0] == pr::paramMessage (0, pr::gCurrentPreset, 12) && sink.sent[1] == pr::requestPreset (0, 12));
+        proc.setNowForTest (t);
+        proc.receiveForTest (juce::MidiMessage (backup[12].data(), (int) backup[12].size()));
+        proc.applyIncomingForTest();
+        CHECK (proc.getPresetNumber() == 12 && proc.getPreset() == presetOf (12));
+        // Another edit channel: 256, then its preset is read.
+        sink.sent.clear();
+        for (int i = 0; i < 20; ++i) { t += 100.0; proc.setNowForTest (t); proc.runSenderTick (t); proc.applyIncomingForTest(); }
+        proc.setEditChannel (0);
+        for (int i = 0; i < 3; ++i) { t += 20.0; proc.runSenderTick (t); }
+        CHECK (proc.getEditChannel() == 0);
+        CHECK (sink.sent.size() == 2 && sink.sent[0] == pr::paramMessage (0, pr::gBasicChannel, 0) && sink.sent[1] == pr::requestParam (0, pr::gCurrentPreset));
     }
 
     // State: the image and the preset number survive a save and reload, nothing goes out on load.

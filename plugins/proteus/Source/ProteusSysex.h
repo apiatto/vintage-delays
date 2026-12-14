@@ -35,6 +35,9 @@ constexpr int allUser = -1, allFactory = -2, xrRam = -3, xrRom = -4;
 
 // Global parameters used by the editor.
 constexpr int gBasicChannel = 256, gCurrentPreset = 259, gDeviceId = 274;
+// Per channel: 257-259 act on the channel chosen with 256 (as on the front panel); 384-431 are
+// one parameter per channel.
+constexpr int gChanVolume = 257, gChanPan = 258, gChanEnable = 384, gChanProgram = 400, gChanOut = 416;
 
 inline void put14 (Bytes& m, int v)
 {
@@ -111,6 +114,7 @@ struct Parsed
     Preset preset {};
     bool checksumOk = true;
     std::string version;  // for 0B: "2.03"
+    std::vector<std::pair<int, int>> pairs;   // for 03: every (parameter, value), the master dump has many
     bool xr = false;
 };
 
@@ -139,10 +143,13 @@ inline std::optional<Parsed> parse (const uint8_t* d, size_t n)
     }
     if (p.cmd == paramValue)
     {
-        if (n != 10)
+        // One or more (parameter, value) pairs: the answer to a master settings request packs many.
+        if (n < 10 || (n - 6) % 4 != 0)
             return std::nullopt;
-        p.number = get14 (d + 5, false);
-        p.value = get14 (d + 7);
+        for (size_t i = 5; i + 4 < n; i += 4)
+            p.pairs.emplace_back (get14 (d + i, false), get14 (d + i + 2));
+        p.number = p.pairs.front().first;
+        p.value = p.pairs.front().second;
         return p;
     }
     if (p.cmd == versionData)
@@ -260,6 +267,7 @@ struct ParamDef
 inline const std::vector<std::string>& lfoShapes() { static const std::vector<std::string> v { "Random", "Triangle", "Sine", "Sawtooth", "Square" }; return v; }
 inline const std::vector<std::string>& velCurves() { static const std::vector<std::string> v { "Off", "Curve 1", "Curve 2", "Curve 3", "Curve 4", "Global" }; return v; }
 inline const std::vector<std::string>& tunings() { static const std::vector<std::string> v { "Equal", "Just C", "Vallotti", "19 Tone", "Gamelan", "User" }; return v; }
+inline const std::vector<std::string>& channelOutputs() { static const std::vector<std::string> v { "Main", "Sub 1", "Sub 2", "Preset" }; return v; }
 inline const std::vector<std::string>& outputs() { static const std::vector<std::string> v { "Main", "Sub 1", "Sub 2" }; return v; }
 inline const std::vector<std::string>& xfadeModes() { static const std::vector<std::string> v { "Off", "Crossfade", "Cross-Switch" }; return v; }
 inline const std::vector<std::string>& xfadeDirs() { static const std::vector<std::string> v { "Pri > Sec", "Sec > Pri" }; return v; }

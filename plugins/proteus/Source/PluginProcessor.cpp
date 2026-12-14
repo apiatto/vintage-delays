@@ -364,7 +364,7 @@ void PrProcessor::sendNow (const pr::Bytes& b)
     monitor (true, b.data(), (int) b.size());
 }
 
-void PrProcessor::push (Out o)
+bool PrProcessor::push (Out o)
 {
     const juce::ScopedLock sl (queueLock);
     if (o.kind == Kind::live && o.key >= 0)
@@ -372,9 +372,10 @@ void PrProcessor::push (Out o)
             if (q.kind == Kind::live && q.key == o.key)
             {
                 q.msg = std::move (o.msg);   // a newer value of something still waiting
-                return;
+                return false;
             }
     outQueue.push_back (std::move (o));
+    return true;
 }
 
 void PrProcessor::queueLive (int num, int value)
@@ -454,6 +455,7 @@ void PrProcessor::requestGet()
     const int dev = deviceId.load();
     if (unitVersion.isEmpty())
         queueRequest (pr::simpleRequest (dev, pr::versionRequest), pVersion, pr::versionData, -1, 1, versionTimeoutMs);
+    queueRequest (pr::requestParam (dev, pr::gBasicChannel), pChannel, pr::paramValue, pr::gBasicChannel, 1, paramTimeoutMs);
     queueRequest (pr::requestParam (dev, pr::gCurrentPreset), pCurrent, pr::paramValue, pr::gCurrentPreset, 1, paramTimeoutMs);
     getRetries = 0;
     status ("GET: reading the current preset...");
@@ -555,6 +557,125 @@ void PrProcessor::storePreset (int slot)
     collected.clear();
     queueRequest (pr::requestPreset (deviceId.load(), slot), pStoreBefore, pr::presetData, slot, 1, presetTimeoutMs);
     status ("STORE: reading " + juce::String (pr::presetLabel (slot)) + " before writing...");
+}
+
+bool PrProcessor::queueValue (int param, int value, int key)
+{
+    Out o;
+    o.key = key;
+    o.msg = pr::paramMessage (deviceId.load(), param, value);
+    return push (std::move (o));
+}
+
+void PrProcessor::requestMix()
+{
+    if (! isOutputOpen())
+    {
+        status ("No MIDI output: choose the Proteus port in SETUP");
+        return;
+    }
+    // The unit answers with three messages full of 03 pairs (channels, globals, per-channel switches).
+    queueRequest (pr::simpleRequest (deviceId.load(), pr::masterRequest), pMix, pr::paramValue, -1, 3, presetTimeoutMs);
+    status ("MIX: reading the 16 channels...");
+}
+
+void PrProcessor::setMixValue (int ch, MixField f, int v)
+{
+    if (ch < 0 || ch > 15)
+        return;
+    auto& m = mix[(size_t) ch];
+    switch (f)
+    {
+        case MixField::enable:  v = juce::jlimit (0, 1, v); m.enable = v; break;
+        case MixField::program: v = juce::jlimit (0, 1, v); m.program = v; break;
+        case MixField::out:     v = juce::jlimit (0, 3, v); m.out = v; break;
+        case MixField::volume:  v = juce::jlimit (0, 127, v); m.volume = v; break;
+        case MixField::pan:     v = juce::jlimit (-7, 7, v); m.pan = v; break;
+        case MixField::preset:  v = juce::jlimit (0, pr::numPresets - 1, v); m.preset = v; break;
+    }
+    ++mixRevision;
+    sendChangeMessage();
+    if (! isOutputOpen())
+        return;
+
+    if (f == MixField::enable || f == MixField::program || f == MixField::out)
+    {
+        const int base = f == MixField::enable ? pr::gChanEnable : (f == MixField::program ? pr::gChanProgram : pr::gChanOut);
+        queueValue (base + ch, v, base + ch);
+        return;
+    }
+    const int param = f == MixField::volume ? pr::gChanVolume : (f == MixField::pan ? pr::gChanPan : pr::gCurrentPreset);
+    const int edit = editChannel.load();
+    // A newer value of the same field replaces the one still waiting, between the same 256 frames.
+    const int key = 10000 + ch * 8 + (int) f;
+    {
+        // The frame and the value go in together, so nothing else can slip between them.
+        const juce::ScopedLock sl (queueLock);
+        bool waiting = false;
+        for (auto& q : outQueue)
+            if (q.kind == Kind::live && q.key == key)
+            {
+                q.msg = pr::paramMessage (deviceId.load(), param, v);   // already framed
+                waiting = true;
+            }
+        if (! waiting)
+        {
+            if (ch != edit)
+                queueValue (pr::gBasicChannel, ch, -1);
+            queueValue (param, v, key);
+            if (ch != edit)
+                queueValue (pr::gBasicChannel, edit, -1);
+        }
+    }
+    if (f == MixField::preset && ch == edit)
+    {
+        readingPreset = v;
+        queueRequest (pr::requestPreset (deviceId.load(), v), pPreset, pr::presetData, v, 1, presetTimeoutMs);
+    }
+}
+
+void PrProcessor::setEditChannel (int ch)
+{
+    ch = juce::jlimit (0, 15, ch);
+    editChannel = ch;
+    sendChangeMessage();
+    if (! isOutputOpen())
+        return;
+    queueValue (pr::gBasicChannel, ch, pr::gBasicChannel);
+    queueRequest (pr::requestParam (deviceId.load(), pr::gCurrentPreset), pCurrent, pr::paramValue, pr::gCurrentPreset, 1, paramTimeoutMs);
+    status ("Channel " + juce::String (ch + 1) + ": reading its preset...");
+}
+
+// Values from the unit: a master dump, an answer, or an edit on its panel. 256 moves the cursor
+// that 257-259 refer to; the last 256 is the basic channel (the master dump ends with it).
+void PrProcessor::applyPairs (const std::vector<std::pair<int, int>>& pairs)
+{
+    int cursor = editChannel.load();
+    bool mixChanged = false;
+    for (const auto& [num, v] : pairs)
+    {
+        if (num == pr::gBasicChannel && v >= 0 && v < 16) { cursor = v; editChannel = v; mixChanged = true; }
+        else if (num == pr::gChanVolume) { mix[(size_t) cursor].volume = v; mixChanged = true; }
+        else if (num == pr::gChanPan) { mix[(size_t) cursor].pan = v; mixChanged = true; }
+        else if (num == pr::gCurrentPreset) { mix[(size_t) cursor].preset = v; mixChanged = true; }
+        else if (num >= pr::gChanEnable && num < pr::gChanEnable + 16) { mix[(size_t) (num - pr::gChanEnable)].enable = v; mixChanged = true; }
+        else if (num >= pr::gChanProgram && num < pr::gChanProgram + 16) { mix[(size_t) (num - pr::gChanProgram)].program = v; mixChanged = true; }
+        else if (num >= pr::gChanOut && num < pr::gChanOut + 16) { mix[(size_t) (num - pr::gChanOut)].out = v; mixChanged = true; }
+        else if (num < pr::numParams)
+        {
+            // A value the unit sends on its own (an edit on its panel): follow it.
+            if (const int idx = indexOfNumber (num); idx >= 0)
+                applyFromUnit (idx, v);
+            else
+            {
+                const juce::SpinLock::ScopedLockType lock (imageLock);
+                image[(size_t) num] = v;
+            }
+        }
+    }
+    if (mixChanged)
+        ++mixRevision;
+    sendChangeMessage();
 }
 
 //==============================================================================
@@ -734,19 +855,15 @@ void PrProcessor::handle (const pr::Parsed& p, const juce::MemoryBlock& raw)
         {
             presetNumber = p.value;
             readingPreset = p.value;
+            mix[(size_t) editChannel.load()].preset = p.value;
+            ++mixRevision;
             queueRequest (pr::requestPreset (deviceId.load(), p.value), pPreset, pr::presetData, p.value, 1, presetTimeoutMs);
         }
-        else if (p.number < pr::numParams)
+        else
         {
-            // A value the unit sends on its own (an edit on its panel): follow it.
-            if (const int idx = indexOfNumber (p.number); idx >= 0)
-                applyFromUnit (idx, p.value);
-            else
-            {
-                const juce::SpinLock::ScopedLockType lock (imageLock);
-                image[(size_t) p.number] = p.value;
-            }
-            sendChangeMessage();
+            applyPairs (p.pairs);
+            if (purpose == pMix)
+                mixKnown = true;
         }
         return;
     }
@@ -804,7 +921,7 @@ void PrProcessor::handle (const pr::Parsed& p, const juce::MemoryBlock& raw)
             sendChangeMessage();
             break;
         }
-        case pNone: case pCurrent: case pVersion:
+        case pNone: case pCurrent: case pVersion: case pChannel: case pMix:
         default:
             break;
     }
@@ -824,6 +941,14 @@ void PrProcessor::finished (Purpose purpose, bool ok)
 
     switch (purpose)
     {
+        case pMix:
+            status (mixKnown ? "MIX: 16 channels read (edit channel " + juce::String (editChannel.load() + 1) + ")"
+                             : "MIX: no answer from the Proteus");
+            ++mixRevision;
+            sendChangeMessage();
+            break;
+        case pChannel:
+            break;
         case pVersion:
             if (! ok)
                 status ("No answer from the Proteus (port? device ID " + juce::String (deviceId.load()) + "?)");
