@@ -503,7 +503,7 @@ public:
         keyRanges.refresh();
         library.refresh();
         const auto name = proc.getPresetName();
-        if (! nameEdit.hasKeyboardFocus (true) && nameEdit.getText() != name)
+        if (! nameTyped && nameEdit.getText() != name)
             nameEdit.setText (name, false);
         const int t = proc.lastTouched();
         const int v = t >= 0 ? proc.getValue (t) : 0;
@@ -703,8 +703,18 @@ private:
         nameEdit.setColour (juce::TextEditor::backgroundColourId, col::lcdBg);
         nameEdit.setColour (juce::TextEditor::textColourId, col::lcd);
         nameEdit.setColour (juce::TextEditor::outlineColourId, juce::Colours::black);
-        nameEdit.onReturnKey = [this] { proc.setPresetName (nameEdit.getText()); unfocusAllComponents(); };
-        nameEdit.onFocusLost = [this] { if (nameEdit.getText() != proc.getPresetName()) proc.setPresetName (nameEdit.getText()); };
+        // The name goes to the unit only when it was typed: the field can hold the focus from the
+        // moment the window opens, and a stale text must never overwrite the preset read by GET.
+        nameEdit.onTextChange = [this] { nameTyped = true; };
+        auto commitName = [this]
+        {
+            if (nameTyped && nameEdit.getText() != proc.getPresetName())
+                proc.setPresetName (nameEdit.getText());
+            nameTyped = false;
+        };
+        nameEdit.onReturnKey = [this, commitName] { commitName(); unfocusAllComponents(); };
+        nameEdit.onEscapeKey = [this] { nameTyped = false; nameEdit.setText (proc.getPresetName(), false); unfocusAllComponents(); };
+        nameEdit.onFocusLost = commitName;
         addAndMakeVisible (nameEdit);
         nameEdit.setBounds (24, 207, 256, 24);
         labels.add ({ { 24, 192, 256, 13 }, "NAME (12 CHARACTERS, RETURN TO SEND)" });
@@ -935,6 +945,7 @@ private:
     Library library;
     Monitor monitor;
     juce::TextEditor nameEdit;
+    bool nameTyped = false;
     std::vector<Section> sections;
     juce::Array<std::pair<juce::Rectangle<int>, juce::String>> labels;
     juce::Rectangle<int> lcdRect { 540, 14, 400, 92 }, statusRect;
