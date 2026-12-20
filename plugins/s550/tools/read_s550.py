@@ -113,10 +113,15 @@ def transact(label, msg, first_wait=2.0, idle=0.6, maxw=10.0, verbose=True):
 
 # a) device ID: ask the MIDI block with dev 0..15 until one answers.
 dev = None
+# The manual says the unit answers RQ1 for tone parameters; try a tone too, in case other areas are not answered.
 for d in range(16):
-    data = transact('a dev%02X' % d, rq1(d, MIDI, MIDI_SPAN), first_wait=1.2)
+    data = transact('a dev%02X midi' % d, rq1(d, MIDI, MIDI_SPAN), first_wait=1.2)
     if data:
         dev = d; open(os.path.join(OUT, 'midi.syx'), 'wb').write(data); break
+    data = transact('a dev%02X tone' % d, rq1(d, TONE, TONE_SPAN), first_wait=1.2)
+    if data:
+        dev = d; open(os.path.join(OUT, 'tone-00.syx'), 'wb').write(data)
+        open(os.path.join(OUT, 'midi.syx'), 'wb').write(transact('a midi', rq1(d, MIDI, MIDI_SPAN))); break
 if dev is None:
     L('NO ANSWER from any device ID 00-0F (Exclusive OFF? ports?). Stop.'); log.close(); sys.exit(2)
 L('Device ID answering: %02X (display %d)' % (dev, dev + 1))
