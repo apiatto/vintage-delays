@@ -325,6 +325,42 @@ void S5Processor::selectPatch (int n)
     applyCurrent();
     if (! isPatchKnown (n) && isOutputOpen())
         queueRequest (s5::patchAddr (n), s5::patchSpan, pPatch);
+    else
+        followPatchTone();
+}
+
+std::vector<int> S5Processor::patchTones (int patch) const
+{
+    std::vector<int> out;
+    if (! isPatchKnown (patch))
+        return out;
+    const auto p = getPatch (patch);
+    auto add = [&] (int t)
+    {
+        if (t < 0 || t >= s5::numTones || std::find (out.begin(), out.end(), t) != out.end() || out.size() >= 4)
+            return;
+        if (isToneKnown (t))
+        {
+            const auto tone = getTone (t);
+            if (tone[0x47] == 0 && toneName (t).isEmpty())
+                return;
+        }
+        out.push_back (t);
+    };
+    const int mid = 60 - s5::firstKey;
+    add (p[(size_t) (s5::patchKey1 + mid)]);
+    add (p[(size_t) (s5::patchKey2 + mid)]);
+    for (int row = 0; row < 2; ++row)
+        for (int k = 0; k < s5::numKeys; ++k)
+            add (p[(size_t) ((row == 0 ? s5::patchKey1 : s5::patchKey2) + k)]);
+    return out;
+}
+
+void S5Processor::followPatchTone()
+{
+    const auto ts = patchTones (curPatch.load());
+    if (! ts.empty() && std::find (ts.begin(), ts.end(), curTone.load()) == ts.end())
+        selectTone (ts.front());
 }
 
 void S5Processor::setToneName (const juce::String& s)
@@ -564,8 +600,9 @@ void S5Processor::queueRequest (uint32_t a, uint32_t size, Purpose purpose)
     o.msg = s5::rq1 (deviceId.load(), a, size);
     o.purpose = purpose;
     o.expectNibbles = (int) size;
-    // The answer: 139 bytes for every 128 nibbles, at MIDI speed, plus a margin.
-    o.timeoutMs = 1500.0 + (double) size * (139.0 / 128.0) * msPerByte * 1.5;
+    // The answer: 139 bytes for every 128 nibbles. Ale's unit sends about 0.55 ms per byte (slower than MIDI
+    // speed: 32 patches took 9.7 s), so a wide margin; once data flows the idle timeout decides.
+    o.timeoutMs = 1500.0 + (double) size * (139.0 / 128.0) * 0.6 * 1.5;
     busy = true;
     push (std::move (o));
 }
@@ -583,8 +620,10 @@ void S5Processor::senderTick (double t)
             finish (true);
         else if (got > 0 && t - lastInMs.load() > answerIdleMs)
             finish (false);   // the unit stopped before the end
-        else if (t >= awaitUntilMs)
-            finish (false);
+        else if (got == 0 && t >= awaitUntilMs)
+            finish (false);   // no answer at all
+        else if (t >= awaitStartMs + 3.0 * (awaitUntilMs - awaitStartMs))
+            finish (false);   // far too slow
         else
             return;
     }
@@ -716,6 +755,8 @@ void S5Processor::saveBackup (const juce::String& prefix)
                        .getChildFile (prefix + "-" + juce::Time::getCurrentTime().formatted ("%Y-%m-%d_%H-%M-%S") + ".syx");
     if (writeMessages (f, sceneMessages (true, true, true)))
         status ("Saved " + f.getFileName());
+    else
+        status ("Could not write the backup " + f.getFullPathName());
 }
 
 // A .syx of DT1 messages (a scene, a backup, one tone, one patch). Patches and tones go into the image at their own
@@ -850,6 +891,8 @@ void S5Processor::finished (Purpose purpose, bool ok)
         saveBackup ("BACKUP");
     }
     applyCurrent();
+    if (purpose == pPatch || purpose == pAllPatches || purpose == pAllTones)
+        followPatchTone();
 }
 
 void S5Processor::status (const juce::String& s)

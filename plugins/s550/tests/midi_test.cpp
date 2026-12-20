@@ -188,6 +188,46 @@ int main()
     CHECK (backups.size() == 1);
     // GET ALL read the unit again: tone 0 is the unit's (cutoff 0, name 0R Xpres), the editor's changes were not sent as a tone.
     CHECK (proc.toneName (0) == "0R Xpres");
+    // The tone being edited follows the patch: tone 9 is not in patch I-11, its middle C tone (0) is.
+    CHECK (proc.patchTones (0).size() == 1 && proc.patchTones (0)[0] == 0);
+    CHECK (proc.getCurrentTone() == 0);
+
+    // A slow unit (one DT1 of 139 bytes every 100 ms, 64 tones in 12.8 s) still completes GET ALL.
+    {
+        const auto temp2 = temp.getChildFile ("slow");
+        S5Processor::setDataFolderForTest (temp2);
+        S5Processor slow;
+        slow.stopSenderThreadForTest();
+        Sink s3;
+        slow.setMidiOutputForTest (std::ref (s3));
+        slow.requestAll();
+        std::vector<std::pair<double, s5::Bytes>> pending;
+        double ts = 0.0;
+        for (; ts < 60000.0 && (slow.isBusy() || ! pending.empty()); ts += 2.0)
+        {
+            const size_t before = s3.sent.size();
+            slow.setNowForTest (ts);
+            slow.runSenderTick (ts);
+            for (size_t i = before; i < s3.sent.size(); ++i)
+            {
+                double at = ts + 100.0;
+                for (auto& a : unit.answer (s3.sent[i]))
+                {
+                    pending.emplace_back (at, a);
+                    at += 100.0;
+                }
+            }
+            while (! pending.empty() && pending.front().first <= ts)
+            {
+                slow.receiveForTest (juce::MidiMessage (pending.front().second.data(), (int) pending.front().second.size()));
+                pending.erase (pending.begin());
+            }
+            slow.applyIncomingForTest();
+        }
+        CHECK (slow.isPatchKnown (31) && slow.isToneKnown (63));
+        CHECK (temp2.getChildFile ("Backups").findChildFiles (juce::File::findFiles, false, "BACKUP-*.syx").size() == 1);
+        S5Processor::setDataFolderForTest (temp);
+    }
 
     // A request with no answer times out and does not block the queue.
     {

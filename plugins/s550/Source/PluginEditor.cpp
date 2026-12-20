@@ -462,6 +462,20 @@ S5Editor::S5Editor (S5Processor& p) : AudioProcessorEditor (p), proc (p)
     pointsLabel.setColour (juce::Label::textColourId, phos);
     pointsLabel.setJustificationType (juce::Justification::topLeft);
     addChildComponent (pointsLabel);
+    patchTonesLabel.setFont (mono (12.0f));
+    patchTonesLabel.setColour (juce::Label::textColourId, phosDim);
+    patchTonesLabel.setText ("TONES OF THE PATCH (middle C first)", juce::dontSendNotification);
+    addChildComponent (patchTonesLabel);
+    for (int i = 0; i < 4; ++i)
+    {
+        auto& b = patchToneBtn[i];
+        b.setColour (juce::TextButton::buttonColourId, phosBg);
+        b.setColour (juce::TextButton::buttonOnColourId, phos.withAlpha (0.35f));
+        b.setColour (juce::TextButton::textColourOffId, phos);
+        b.setColour (juce::TextButton::textColourOnId, phosBright);
+        b.onClick = [this, i] { if (i < (int) shownPatchTones.size()) proc.selectTone (shownPatchTones[(size_t) i]); };
+        addChildComponent (b);
+    }
 
     // Tone page
     for (auto& [id, l] : std::vector<std::pair<const char*, const char*>> {
@@ -556,6 +570,9 @@ void S5Editor::showPage (int pg)
     toneSel.setVisible (pg == tonePage);
     toneNameEd.setVisible (pg == tonePage);
     pointsLabel.setVisible (pg == tonePage);
+    patchTonesLabel.setVisible (pg == tonePage);
+    for (int i = 0; i < 4; ++i)
+        patchToneBtn[i].setVisible (pg == tonePage && i < (int) shownPatchTones.size());
     tvfGraph->setVisible (pg == tonePage);
     tvaGraph->setVisible (pg == tonePage);
     patchSel.setVisible (pg == patchPage);
@@ -609,7 +626,18 @@ void S5Editor::resized()
         layoutGrid ({ f.begin(), f.begin() + 9 }, b0, 1, 19);
 
         auto b1 = boxes[tonePage][1].reduced (10).withTrimmedTop (18);
-        pointsLabel.setBounds (b1.removeFromTop (120));
+        pointsLabel.setBounds (b1.removeFromTop (84));
+        patchTonesLabel.setBounds (b1.removeFromTop (16));
+        {
+            auto row = b1.removeFromTop (24);
+            const int w = (row.getWidth() - 3 * 4) / 4;
+            for (int i = 0; i < 4; ++i)
+            {
+                patchToneBtn[i].setBounds (row.removeFromLeft (w));
+                row.removeFromLeft (4);
+            }
+        }
+        b1.removeFromTop (6);
         layoutGrid ({ f.begin() + 9, f.begin() + 12 }, b1, 1, 20);
 
         auto b2 = boxes[tonePage][2].reduced (10).withTrimmedTop (18);
@@ -796,8 +824,22 @@ void S5Editor::refresh()
         << "End    " << point (0x13) << "  (" << secs (point (0x13)) << ")\n"
         << "Loop   " << point (0x16) << "  (" << secs (point (0x16)) << ")\n"
         << "Length " << point (0x66) << "\n"
-        << "Samples counted inside the wave bank.\nEditing the points comes with the WAVE page.";
+        << "Samples counted inside the wave bank.";
     pointsLabel.setText (txt, juce::dontSendNotification);
+    shownPatchTones = proc.patchTones (p);
+    patchTonesLabel.setText ("TONES OF PATCH " + juce::String (s5::patchName (p)) + " (middle C first)", juce::dontSendNotification);
+    for (int i = 0; i < 4; ++i)
+    {
+        auto& b = patchToneBtn[i];
+        const bool has = i < (int) shownPatchTones.size();
+        b.setVisible (page == tonePage && has);
+        if (has)
+        {
+            const int tt = shownPatchTones[(size_t) i];
+            b.setButtonText (juce::String (s5::toneName (tt)) + " " + proc.toneName (tt));
+            b.setToggleState (tt == t, juce::dontSendNotification);
+        }
+    }
     repaint();
     for (auto* f : fields)
         if (f->isVisible())

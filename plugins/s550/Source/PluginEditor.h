@@ -52,7 +52,9 @@ private:
                      loadBtn { "LOAD .SYX" }, saveBtn { "SAVE .SYX" }, setupBtn { "SETUP" };
     juce::TextButton toneSel, patchSel, brushSel;
     juce::TextEditor toneNameEd, patchNameEd;
-    juce::Label pointsLabel;
+    juce::Label pointsLabel, patchTonesLabel;
+    juce::TextButton patchToneBtn[4];
+    std::vector<int> shownPatchTones;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::LookAndFeel_V4 lnf;
 

@@ -88,6 +88,9 @@ public:
     int getCurrentPatch() const { return curPatch.load(); }
     void selectTone (int n);           // into the editor; read from the unit if not known yet
     void selectPatch (int n);
+    // Tones the patch plays, the one on middle C (1st row) first, then the 2nd row there, then the others;
+    // empty slots (unnamed tones with level 0) left out. At most 4.
+    std::vector<int> patchTones (int patch) const;
     void setToneName (const juce::String&);
     void setPatchName (const juce::String&);
     void setKey (int row, int key, int tone);   // row 0 = 1st tone, 1 = 2nd tone; key 0-108
@@ -157,7 +160,8 @@ private:
     void queueRequest (uint32_t a, uint32_t size, Purpose);
     void processDirty();
     void sendNow (const s5::Bytes&);
-    void finish (bool ok);   // queueLock held
+    void finish (bool ok);
+    void followPatchTone();   // edit a tone the current patch plays   // queueLock held
     void finished (Purpose, bool ok);   // message thread
     bool storeIncoming (const s5::Parsed&);   // into the image; true if it touched memory
     void applyCurrent();     // image of the current tone/patch into the parameters, sends nothing
