@@ -247,6 +247,14 @@ int main()
         tick (200);
         const auto t2 = proc.getTone (0);
         CHECK (((t2[0x16] << 16) | (t2[0x17] << 8) | t2[0x18]) == 3000);
+        // A tone not read yet: nothing is sent.
+        S5Processor fresh;
+        fresh.stopSenderThreadForTest();
+        Sink s4;
+        fresh.setMidiOutputForTest (std::ref (s4));
+        fresh.setPoints (0, 10, 100);
+        for (double x = 0; x < 300; x += 2) { fresh.setNowForTest (x); fresh.runSenderTick (x); }
+        CHECK (s4.sent.empty());
     }
 
     // READ WAVE: tone 0 (wave A, segment 1, one segment) -> one RQ1 of a segment, samples decoded.

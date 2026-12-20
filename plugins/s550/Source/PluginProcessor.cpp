@@ -450,6 +450,11 @@ void S5Processor::setVoiceMode (int value)
 void S5Processor::setPoints (int start, int loop, int end)
 {
     const int n = curTone.load();
+    if (! isToneKnown (n))
+    {
+        status ("Read the tone first (GET or GET ALL): its points are not known yet");
+        return;
+    }
     auto t = getTone (n);
     const int top = juce::jlimit (0, s5::segmentsPerBank - 1, (int) t[0x0e]);
     const int len = juce::jlimit (1, s5::segmentsPerBank - top, (int) t[0x0f]);
