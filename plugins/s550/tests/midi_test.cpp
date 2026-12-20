@@ -291,6 +291,35 @@ int main()
         CHECK (! S5Processor::isPanelKeyWrite (parsed (s5::dataMessage (0, s5::DT1, s5::swBase, bad, 2))));
         CHECK (! S5Processor::isPanelKeyWrite (parsed (s5::dataMessage (0, s5::DT1, s5::swBase, bad3, 3))));
         CHECK (S5Processor::isPanelKeyWrite (parsed (mode)));
+
+        // EXECUTE: nothing without ARM, one press per ARM, ARM expires.
+        sink.sent.clear();
+        proc.setNowForTest (t);
+        proc.pressPanelKey (S5Processor::keyExecute);
+        tick (100);
+        CHECK (sink.sent.empty());
+        proc.setNowForTest (t);
+        proc.armExecute (true);
+        CHECK (proc.isExecuteArmed());
+        proc.pressPanelKey (S5Processor::keyExecute);
+        proc.pressPanelKey (S5Processor::keyExecute);
+        tick (100);
+        CHECK (sink.sent.size() == 1 && sink.sent[0][9] == 0x01 && sink.sent[0][10] == 0x0f);
+        CHECK (! proc.isExecuteArmed());
+        sink.sent.clear();
+        proc.setNowForTest (t);
+        proc.armExecute (true);
+        t += S5Processor::executeArmMs + 10.0;
+        proc.setNowForTest (t);
+        CHECK (! proc.isExecuteArmed());
+        proc.pressPanelKey (S5Processor::keyExecute);
+        tick (100);
+        CHECK (sink.sent.empty());
+        proc.armExecute (true);
+        proc.armExecute (false);
+        proc.pressPanelKey (S5Processor::keyExecute);
+        tick (100);
+        CHECK (sink.sent.empty());
     }
 
     // READ WAVE: tone 0 (wave A, segment 1, one segment) -> one RQ1 of a segment, samples decoded.

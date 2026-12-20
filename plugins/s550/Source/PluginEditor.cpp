@@ -829,15 +829,26 @@ S5Panel::S5Panel (S5Processor& p) : proc (p)
             b.setButtonText (names[i]);
             b.setColour (juce::TextButton::buttonColourId, i == S5Processor::keyExecute ? juce::Colour (0xff4a1010) : phosBg);
             b.setColour (juce::TextButton::textColourOffId, i == S5Processor::keyExecute ? juce::Colour (0xffff8080) : phosBright);
-            b.onClick = [this, i] { proc.pressPanelKey ((S5Processor::PanelKey) i); };
+            b.onClick = [this, i] { proc.pressPanelKey ((S5Processor::PanelKey) i); armExecuteBtn.setToggleState (proc.isExecuteArmed(), juce::dontSendNotification); };
             addChildComponent (b);
         }
+        armExecuteBtn.setClickingTogglesState (false);
+        armExecuteBtn.setColour (juce::TextButton::buttonColourId, phosBg);
+        armExecuteBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffc03030));
+        armExecuteBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xffff8080));
+        armExecuteBtn.setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+        armExecuteBtn.onClick = [this]
+        {
+            proc.armExecute (! proc.isExecuteArmed());
+            armExecuteBtn.setToggleState (proc.isExecuteArmed(), juce::dontSendNotification);
+        };
+        addChildComponent (armExecuteBtn);
         panelHint.setFont (mono (13.0f));
         panelHint.setColour (juce::Label::textColourId, phos);
         panelHint.setJustificationType (juce::Justification::topLeft);
         panelHint.setText ("The keys of the S-550 front panel, sent over MIDI: watch the S-550 monitor.\n"
                            "Keyboard: arrows move the cursor, + and - are INC and DEC (click the panel first).\n"
-                           "EXECUTE confirms what the S-550 screen asks, disk operations included: read the screen first.\n"
+                           "EXECUTE confirms what the S-550 screen asks, disk operations included: read the screen first. Press ARM EXECUTE, then EXECUTE within 5 s (one press only).\n"
                            "Changes made this way are on the unit only: press GET to bring them into the editor.\n"
                            "Not on the sampling screen (it does not take remote keys).",
                            juce::dontSendNotification);
@@ -911,6 +922,7 @@ void S5Panel::showPage (int pg)
     for (auto& b : panelBtn)
         b.setVisible (pg == panelPage);
     panelHint.setVisible (pg == panelPage);
+    armExecuteBtn.setVisible (pg == panelPage);
     if (pg == panelPage)
         grabKeyboardFocus();
     waveZoomBtn.setVisible (pg == wavePage);
@@ -1043,6 +1055,7 @@ void S5Panel::resized()
         at (S5Processor::keyRight, cx + bw / 2 + 12, cy);
         at (S5Processor::keyDec, a.getRight() - 2 * bw - 16, a.getY() + 40);
         at (S5Processor::keyInc, a.getRight() - bw, a.getY() + 40);
+        armExecuteBtn.setBounds (a.getRight() - bw, a.getY() + 40 + bh + 16, bw, 36);
         at (S5Processor::keyExecute, a.getRight() - bw, a.getY() + 40 + bh + 60);
         panelHint.setBounds (a.getX(), a.getY() + 360, a.getWidth(), 140);
     }
@@ -1233,6 +1246,8 @@ void S5Panel::changeListenerCallback (juce::ChangeBroadcaster*) { refresh(); }
 
 void S5Panel::timerCallback()
 {
+    if (armExecuteBtn.getToggleState() != proc.isExecuteArmed())
+        armExecuteBtn.setToggleState (proc.isExecuteArmed(), juce::dontSendNotification);
     for (auto s = proc.takeStatus(); s.isNotEmpty(); s = proc.takeStatus())
         statusText = s;
     const bool i = proc.midiInActivity.exchange (false), o = proc.midiOutActivity.exchange (false);

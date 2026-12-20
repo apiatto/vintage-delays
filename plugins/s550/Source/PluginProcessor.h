@@ -119,6 +119,11 @@ public:
     // [category, code] at 00 04 00 00. INC/DEC are a press and a release 50 ms apart.
     enum PanelKey { keyRight, keyLeft, keyUp, keyDown, keyMode, keyMenu, keySub, keyCom, keyExecute, keyInc, keyDec };
     void pressPanelKey (PanelKey);
+    // EXECUTE can confirm disk operations on the unit: it is sent only when armed first.
+    // Arming lasts executeArmMs and ends with the first EXECUTE sent.
+    static constexpr double executeArmMs = 5000.0;
+    void armExecute (bool on);
+    bool isExecuteArmed() const;
     static bool isPanelKeyWrite (const s5::Parsed&);
 
     // ---- MIDI ports ---------------------------------------------------------------------------
@@ -197,6 +202,7 @@ private:
     void status (const juce::String&);
     void monitor (bool out, const uint8_t* p, int n);
     double now() const;
+    std::atomic<double> executeArmedUntil { -1.0 };
     static bool isHostedByValidator();
     void openPortsFromState();
     void rememberSettings();

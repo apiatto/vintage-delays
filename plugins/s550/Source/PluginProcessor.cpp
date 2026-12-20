@@ -675,8 +675,28 @@ KeyBytes panelBytes (S5Processor::PanelKey k)
 }
 }
 
+void S5Processor::armExecute (bool on)
+{
+    executeArmedUntil = on ? now() + executeArmMs : -1.0;
+}
+
+bool S5Processor::isExecuteArmed() const
+{
+    return executeArmedUntil.load() >= 0.0 && now() <= executeArmedUntil.load();
+}
+
 void S5Processor::pressPanelKey (PanelKey k)
 {
+    if (k == keyExecute)
+    {
+        if (! isExecuteArmed())
+        {
+            executeArmedUntil = -1.0;
+            status ("EXECUTE not sent: press ARM first (it confirms what the S-550 screen asks, disk included)");
+            return;
+        }
+        executeArmedUntil = -1.0;
+    }
     if (! isOutputOpen())
     {
         status ("No MIDI output: choose the S-550 port in SETUP");

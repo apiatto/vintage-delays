@@ -54,6 +54,7 @@ private:
     juce::TextButton nudgeBtn[4];
     juce::TextButton panelBtn[11];
     juce::Label panelHint;
+    juce::TextButton armExecuteBtn { "ARM EXECUTE" };
     bool keyPressed (const juce::KeyPress&) override;
 
     juce::TextButton getBtn { "GET" }, getAllBtn { "GET ALL" }, sendToneBtn { "SEND TONE" }, sendPatchBtn { "SEND PATCH" },
