@@ -38,6 +38,15 @@ public:
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
+    // Wave memory (read only): READ WAVE reads the segments of the tone being edited with RQ1.
+    static int waveBankOfTone (int tone, int bankParam) { return (tone >= s5::tonesPerBlock ? 2 : 0) + (bankParam & 1); }
+    void readToneWave();
+    bool isSegmentKnown (int bank, int seg) const { return segKnown[(size_t) (bank * s5::segmentsPerBank + seg)].load(); }
+    std::vector<int16_t> getWave (int bank, int fromSample, int count) const;   // 12-bit values, -2048..2047
+    int getWaveRevision() const { return waveRevision.load(); }
+    int waveSegmentsPending() const { return waveSegmentsLeft.load(); }
+    int getEditorWidth();
+    void setEditorWidth (int w);
 
     const juce::String getName() const override { return JucePlugin_Name; }
     bool acceptsMidi() const override { return true; }
@@ -136,7 +145,7 @@ public:
     static constexpr double gapAfterDt1Ms = 20.0, quietAfterInputMs = 20.0, answerIdleMs = 400.0;
     static constexpr int dt1Nibbles = 128;      // the unit answers in DT1 of 128 nibbles (139 bytes)
 
-    enum Purpose { pNone, pTone, pPatch, pFunction, pMidi, pAllPatches, pAllTones };
+    enum Purpose { pNone, pTone, pPatch, pFunction, pMidi, pAllPatches, pAllTones, pWave };
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
@@ -184,6 +193,9 @@ private:
     std::atomic<bool> anyDirty { false };
 
     mutable juce::SpinLock memLock;
+    std::vector<int16_t> wave = std::vector<int16_t> ((size_t) (s5::numWaveBanks * s5::samplesPerBank), 0);
+    std::array<std::atomic<bool>, (size_t) (s5::numWaveBanks * s5::segmentsPerBank)> segKnown {};
+    std::atomic<int> waveRevision { 0 }, waveSegmentsLeft { 0 };
     std::vector<uint8_t> mem;
     std::array<std::atomic<bool>, s5::numPatches + s5::numTones + 2> known {};
     std::atomic<int> revision { 0 }, appliedRevision { -1 }, curTone { 0 }, curPatch { 0 }, deviceId { 0 };

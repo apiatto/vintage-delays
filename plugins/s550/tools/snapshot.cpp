@@ -3,6 +3,7 @@
 // 20/12/2026, values partly made up), fed through the normal MIDI input path. Built only with
 // -DVDC_BUILD_DOC_TOOLS=ON; on Linux run it under xvfb-run.
 #include "../Source/PluginEditor.h"
+#include <cmath>
 #include <cstring>
 
 static const s5::Param* findParam (const std::vector<s5::Param>& list, const char* id)
@@ -38,7 +39,9 @@ int main (int argc, char** argv)
 
     S5Processor proc;
     proc.stopSenderThreadForTest();
-    proc.setMidiOutputForTest ([] (const juce::MidiMessage&) {});
+    std::vector<s5::Bytes> sent;
+    proc.setMidiOutputForTest ([&sent] (const juce::MidiMessage& m) { sent.emplace_back (m.getRawData(), m.getRawData() + m.getRawDataSize()); });
+    proc.setNowForTest (1.0);   // test clock from the start (incoming data stamps it)
     auto feed = [&proc] (const s5::Bytes& b) { proc.receiveForTest (juce::MidiMessage (b.data(), (int) b.size())); };
 
     const char* patchNames[] = { "D50 Monster", "ChinaFantom", "D50'esque", "Gritarr(D50)", "PrettiOrgan", "1st Bass!", "Secret EP", "Nite" };
@@ -56,7 +59,8 @@ int main (int argc, char** argv)
             setP (t.data(), tp, "origKey", n == 0 ? 78 : 60 + n);
             setP (t.data(), tp, "fineTune", n == 0 ? -9 : 0);
             setP (t.data(), tp, "level", 127);
-            setP (t.data(), tp, "startPoint", 0);
+            setP (t.data(), tp, "segLen", 3);
+            setP (t.data(), tp, "startPoint", 400);
             setP (t.data(), tp, "endPoint", 29932);
             setP (t.data(), tp, "loopPoint", 22120);
             setP (t.data(), tp, "loopMode", 0);
@@ -121,9 +125,40 @@ int main (int argc, char** argv)
     proc.selectPatch (0);
     proc.applyIncomingForTest();
 
+    if (page == "wave")
+    {
+        // A made-up sample for the picture: a decaying, slightly detuned saw-ish tone, then a loop.
+        sent.clear();
+        proc.readToneWave();
+        for (double ms = 1000.0; ms < 300000.0; ms += 2.0)
+        {
+            const size_t before = sent.size();
+            proc.setNowForTest (ms);
+            proc.runSenderTick (ms);
+            for (size_t i = before; i < sent.size(); ++i)
+                if (auto rq = s5::parse (sent[i].data(), sent[i].size()); rq && rq->cmd == s5::RQ1)
+                {
+                    const auto loc = s5::locate (rq->address);
+                    std::vector<uint8_t> data (rq->size);
+                    for (uint32_t k = 0; k < rq->size / 2; ++k)
+                    {
+                        const int n = loc.byteOffset + (int) k;
+                        const double env = n < 400 ? 0.0 : std::exp (-(n - 400) / 9000.0) * 0.8 + 0.15;
+                        const double v = std::sin (n * 0.071) * 0.7 + std::sin (n * 0.1423) * 0.3;
+                        s5::putSample (&data[k * 2], (int) (v * env * 2000.0));
+                    }
+                    for (size_t at = 0; at < data.size(); at += 128)
+                        feed (s5::dataMessage (0, s5::DT1, rq->address + (uint32_t) at, data.data() + at, std::min ((size_t) 128, data.size() - at)));
+                }
+            if (! proc.isBusy() && ms > 1100.0)
+                break;
+        }
+        proc.applyIncomingForTest();
+    }
+
     std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
     auto* editor = dynamic_cast<S5Editor*> (ed.get());
-    const juce::StringArray pages { "tone", "patch", "multi", "library", "monitor" };
+    const juce::StringArray pages { "tone", "patch", "multi", "library", "monitor", "wave" };
     editor->showPage (juce::jmax (0, pages.indexOf (page)));
     juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
     const auto img = editor->createComponentSnapshot (editor->getLocalBounds(), true, scale);

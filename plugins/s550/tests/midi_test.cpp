@@ -51,6 +51,15 @@ struct FakeUnit
         for (uint32_t a = p->address; a < p->address + p->size; a += 2)
         {
             const auto loc = s5::locate (a);
+            if (loc.area == s5::Area::wave)
+            {
+                // A test wave: sample i of bank k = ((i * 7 + k * 100) % 4096) - 2048.
+                uint8_t two[2];
+                s5::putSample (two, ((loc.byteOffset * 7 + loc.index * 100) % 4096) - 2048);
+                nib.push_back (two[0]);
+                nib.push_back (two[1]);
+                continue;
+            }
             uint8_t b = 0;
             if (loc.area == s5::Area::patch) b = patches[(size_t) (loc.index * 256 + loc.byteOffset)];
             if (loc.area == s5::Area::tone) b = tones[(size_t) (loc.index * 128 + loc.byteOffset)];
@@ -114,6 +123,7 @@ int main()
     CHECK (proc.getValue (idx ("p_keyMode")) == 3);
     CHECK (S5Processor::valueText (idx ("p_keyMode"), 3) == "V-Mix");
     CHECK (S5Processor::valueText (idx ("t_origKey"), 78) == "F#5 (78)");
+    CHECK (S5Processor::valueText (idx ("t_tvaSus"), 1) == "2" && S5Processor::valueText (idx ("t_tvfEnd"), 2) == "3");
     CHECK (! proc.isBusy());
 
     // A panel change: one DT1 of two nibbles at tone 0 + 2 * 0x26.
@@ -188,6 +198,20 @@ int main()
     CHECK (backups.size() == 1);
     // GET ALL read the unit again: tone 0 is the unit's (cutoff 0, name 0R Xpres), the editor's changes were not sent as a tone.
     CHECK (proc.toneName (0) == "0R Xpres");
+    // READ WAVE: tone 0 (wave A, segment 1, one segment) -> one RQ1 of a segment, samples decoded.
+    {
+        sink.sent.clear();
+        proc.readToneWave();
+        run (40000);
+        CHECK (sink.sent.size() == 1 && sink.sent[0] == s5::rq1 (0, s5::segmentAddr (0, 0), s5::segmentSpan));
+        CHECK (proc.isSegmentKnown (0, 0) && ! proc.isSegmentKnown (0, 1) && proc.waveSegmentsPending() == 0);
+        const auto w = proc.getWave (0, 0, 3000);
+        bool same = true;
+        for (int i = 0; i < 3000; ++i)
+            same = same && w[(size_t) i] == ((i * 7) % 4096) - 2048;
+        CHECK (same);
+    }
+
     // The tone being edited follows the patch: tone 9 is not in patch I-11, its middle C tone (0) is.
     CHECK (proc.patchTones (0).size() == 1 && proc.patchTones (0)[0] == 0);
     CHECK (proc.getCurrentTone() == 0);

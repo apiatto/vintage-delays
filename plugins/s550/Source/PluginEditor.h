@@ -4,19 +4,20 @@
 
 // Panel of the S-550 editor: a rack strip on top, then a green phosphor "monitor" with the pages
 // TONE, PATCH, MULTI / MIDI, LIBRARY and MIDI MONITOR (mockup: s550/s550-mockup.png in the project folder).
-class S5Editor : public juce::AudioProcessorEditor,
+class S5Panel : public juce::Component,
                  private juce::ChangeListener,
                  private juce::Timer
 {
 public:
-    explicit S5Editor (S5Processor&);
-    ~S5Editor() override;
+    explicit S5Panel (S5Processor&);
+    static constexpr int W = 1180, H = 800;
+    ~S5Panel() override;
 
     void paint (juce::Graphics&) override;
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
 
-    enum Page { tonePage, patchPage, multiPage, libraryPage, monitorPage, numPages };
+    enum Page { tonePage, patchPage, multiPage, libraryPage, monitorPage, wavePage, numPages };
     void showPage (int);
     S5Processor& proc;
 
@@ -26,6 +27,7 @@ public:
     struct Library;
     struct MultiView;
     struct MonitorView;
+    struct WaveView;
 
 private:
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
@@ -47,6 +49,8 @@ private:
     std::unique_ptr<Library> library;
     std::unique_ptr<MultiView> multiView;
     std::unique_ptr<MonitorView> monitorView;
+    std::unique_ptr<WaveView> waveView;
+    juce::TextButton readWaveBtn { "READ WAVE" }, waveZoomBtn { "ZOOM: LOOP" };
 
     juce::TextButton getBtn { "GET" }, getAllBtn { "GET ALL" }, sendToneBtn { "SEND TONE" }, sendPatchBtn { "SEND PATCH" },
                      loadBtn { "LOAD .SYX" }, saveBtn { "SAVE .SYX" }, setupBtn { "SETUP" };
@@ -58,11 +62,27 @@ private:
     std::unique_ptr<juce::FileChooser> chooser;
     juce::LookAndFeel_V4 lnf;
 
-    int page = tonePage, brushTone = 0, lastRevision = -1;
+    int page = tonePage, brushTone = 0, lastRevision = -1, lastWaveRevision = -1;
     juce::String statusText { "Ready. GET reads the tone and patch being edited, GET ALL the whole memory." };
     juce::Rectangle<int> tabArea, monitorArea, boxes[numPages][4];
     juce::String boxTitles[numPages][4];
     bool inLed = false, outLed = false;
 
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (S5Panel)
+};
+
+// The plugin window: the panel above, scaled to the window. Drag the corner to resize; the width is remembered.
+class S5Editor : public juce::AudioProcessorEditor
+{
+public:
+    explicit S5Editor (S5Processor&);
+    void resized() override;
+    void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xff141416)); }
+    S5Panel& getPanel() { return panel; }
+    void showPage (int pg) { panel.showPage (pg); }
+
+private:
+    S5Processor& proc;
+    S5Panel panel;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (S5Editor)
 };

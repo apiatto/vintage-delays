@@ -185,6 +185,9 @@ juce::String S5Processor::valueText (int idx, int v)
     if (idx < 0 || idx >= (int) defs().size())
         return {};
     const auto& p = *defs()[(size_t) idx].p;
+    // Envelope sustain/end points are stored 0-7 and shown as the point number 1-8, like the graph.
+    if (juce::String (p.id).endsWith ("Sus") || juce::String (p.id).endsWith ("End"))
+        return juce::String (v + 1);
     if (p.kind == s5::Kind::list && p.items != nullptr && v >= p.min && v <= p.max)
         return p.items[v - p.min];
     if (p.kind == s5::Kind::note)
@@ -419,6 +422,24 @@ bool S5Processor::storeIncoming (const s5::Parsed& p)
 {
     if ((p.address & 1) != 0 || p.nibbles.size() < 2)
         return false;
+    if (s5::locate (p.address).area == s5::Area::wave)
+    {
+        // Samples: two bytes each, at sample index (address - bank) / 2.
+        const auto loc = s5::locate (p.address);
+        if (loc.index < 0 || loc.index >= s5::numWaveBanks)
+            return false;
+        {
+            const juce::SpinLock::ScopedLockType lock (memLock);
+            for (size_t i = 0; i + 1 < p.nibbles.size(); i += 2)
+            {
+                const int at = loc.byteOffset + (int) i / 2;
+                if (at >= 0 && at < s5::samplesPerBank)
+                    wave[(size_t) (loc.index * s5::samplesPerBank + at)] = (int16_t) s5::getSample (&p.nibbles[i]);
+            }
+        }
+        ++waveRevision;
+        return true;
+    }
     bool any = false, current = false;
     {
         const juce::SpinLock::ScopedLockType lock (memLock);
@@ -651,6 +672,14 @@ void S5Processor::finish (bool ok)
     if (! awaiting)
         return;
     awaiting = false;
+    if (ok && awaitingFor.purpose == pWave)
+        if (auto p = s5::parse (awaitingFor.msg.data(), awaitingFor.msg.size()))
+        {
+            const auto loc = s5::locate (p->address);
+            const int seg = loc.byteOffset / s5::samplesPerSegment;
+            if (loc.area == s5::Area::wave && loc.index < s5::numWaveBanks && seg < s5::segmentsPerBank)
+                segKnown[(size_t) (loc.index * s5::segmentsPerBank + seg)] = true;
+        }
     finishedList.emplace_back (awaitingFor.purpose, ok);
     awaitingFor = {};
     nextSendMs = juce::jmax (nextSendMs, now() + gapAfterDt1Ms);
@@ -873,13 +902,22 @@ void S5Processor::timerCallback()
 
 void S5Processor::finished (Purpose purpose, bool ok)
 {
-    static const char* what[] = { "", "tone", "patch", "function", "MIDI", "32 patches", "64 tones" };
+    static const char* what[] = { "", "tone", "patch", "function", "MIDI", "32 patches", "64 tones", "wave segment" };
     if (! ok)
     {
         status (juce::String ("No complete answer for the ") + what[purpose]
                 + ": check the port, the device ID and Exclusive ON (MIDI > Message, column B)");
         if (purpose == pAllTones)
             backupAfterAll = false;
+        if (purpose == pWave)
+            waveSegmentsLeft = juce::jmax (0, waveSegmentsLeft.load() - 1);
+        return;
+    }
+    if (purpose == pWave)
+    {
+        const int left = --waveSegmentsLeft;
+        status (left > 0 ? "READ WAVE: " + juce::String (left) + " segment(s) to go..." : juce::String ("READ WAVE done"));
+        ++waveRevision;
         return;
     }
     if (purpose == pTone) status ("Tone " + juce::String (s5::toneName (curTone.load())) + " \"" + toneName (curTone.load()) + "\" read");
@@ -975,5 +1013,50 @@ void S5Processor::setStateInformation (const void* data, int size)
 //==============================================================================
 
 juce::AudioProcessorEditor* S5Processor::createEditor() { return new S5Editor (*this); }
+
+void S5Processor::readToneWave()
+{
+    if (! isOutputOpen())
+    {
+        status ("No MIDI output: choose the S-550 port in SETUP");
+        return;
+    }
+    const int n = curTone.load();
+    const auto t = getTone (n);
+    const int bank = waveBankOfTone (n, t[0x0d]);
+    const int top = juce::jlimit (0, s5::segmentsPerBank - 1, (int) t[0x0e]);
+    const int len = juce::jlimit (1, s5::segmentsPerBank - top, (int) t[0x0f]);
+    for (int s = top; s < top + len; ++s)
+    {
+        segKnown[(size_t) (bank * s5::segmentsPerBank + s)] = false;
+        queueRequest (s5::segmentAddr (bank, s), s5::segmentSpan, pWave);
+    }
+    waveSegmentsLeft += len;
+    // About 27 kB per segment at the unit's pace (0.55 ms a byte).
+    status ("READ WAVE: " + juce::String (len) + " segment(s) of wave " + juce::String::charToString ((juce::juce_wchar) ('A' + bank))
+            + ", about " + juce::String (juce::roundToInt (len * 15.0)) + " s (read only)...");
+}
+
+std::vector<int16_t> S5Processor::getWave (int bank, int from, int count) const
+{
+    std::vector<int16_t> out ((size_t) juce::jmax (0, count), 0);
+    bank = juce::jlimit (0, s5::numWaveBanks - 1, bank);
+    const juce::SpinLock::ScopedLockType lock (memLock);
+    for (int i = 0; i < count; ++i)
+    {
+        const int at = from + i;
+        if (at >= 0 && at < s5::samplesPerBank)
+            out[(size_t) i] = wave[(size_t) (bank * s5::samplesPerBank + at)];
+    }
+    return out;
+}
+
+int S5Processor::getEditorWidth() { return appProperties.getUserSettings()->getIntValue ("editorWidth", 1180); }
+
+void S5Processor::setEditorWidth (int w)
+{
+    if (appProperties.getUserSettings()->getIntValue ("editorWidth", 0) != w)
+        appProperties.getUserSettings()->setValue ("editorWidth", w);
+}
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new S5Processor(); }

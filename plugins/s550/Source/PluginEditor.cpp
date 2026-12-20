@@ -4,7 +4,10 @@ namespace
 {
 const juce::Colour phos (0xff6dff9a), phosDim (0xff2f8f52), phosBg (0xff0a1a10), phosLine (0xff1f4d30), phosBright (0xffb8ffd0);
 const juce::Colour rackTop (0xff26262a), rackBottom (0xff141416);
-constexpr int W = 1180, H = 800;
+constexpr int W = S5Panel::W, H = S5Panel::H;
+
+const juce::StringArray tabNames { "TONE", "PATCH", "MULTI / MIDI", "LIBRARY", "MIDI MONITOR", "WAVE" };
+const int tabOrder[] = { 0, 5, 1, 2, 3, 4 };   // TONE, WAVE, PATCH, MULTI / MIDI, LIBRARY, MIDI MONITOR
 
 juce::Font mono (float h, bool bold = false)
 {
@@ -31,7 +34,7 @@ juce::String patchLabel (S5Processor& p, int n)
 //==============================================================================
 // A parameter shown as "Label ....... value". Drag up/down or use the wheel; lists open a menu on click.
 
-struct S5Editor::Field : public juce::Component
+struct S5Panel::Field : public juce::Component
 {
     Field (S5Processor& p, int i, juce::String l) : proc (p), idx (i), label (std::move (l)) {}
 
@@ -99,7 +102,7 @@ struct S5Editor::Field : public juce::Component
 //==============================================================================
 // 8-point envelope of the TVA or TVF, drawn from the parameters (levels 0-127, rates 1-127: higher = faster).
 
-struct S5Editor::EnvGraph : public juce::Component
+struct S5Panel::EnvGraph : public juce::Component
 {
     EnvGraph (S5Processor& p, juce::String pre) : proc (p), prefix (std::move (pre)) {}
 
@@ -150,9 +153,9 @@ struct S5Editor::EnvGraph : public juce::Component
 // Tone to key map of the patch: two rows (1st and 2nd tone) over 109 keys, C0-C8 (notes 12-120).
 // Click or drag on a row paints the brush tone; the S-550 gets one DT1 per change.
 
-struct S5Editor::KeyMap : public juce::Component
+struct S5Panel::KeyMap : public juce::Component
 {
-    KeyMap (S5Editor& e) : ed (e) {}
+    KeyMap (S5Panel& e) : ed (e) {}
 
     juce::Rectangle<float> keyRect (int row, int k) const
     {
@@ -249,16 +252,16 @@ struct S5Editor::KeyMap : public juce::Component
     }
     void mouseUp (const juce::MouseEvent&) override { dragRow = -1; }
 
-    S5Editor& ed;
+    S5Panel& ed;
     int hoverKey = -1, dragRow = -1, lastKey = -1;
 };
 
 //==============================================================================
 // Library: the 32 patches and 64 tones in memory, click to edit.
 
-struct S5Editor::Library : public juce::Component
+struct S5Panel::Library : public juce::Component
 {
-    Library (S5Editor& e) : ed (e) {}
+    Library (S5Panel& e) : ed (e) {}
 
     juce::Rectangle<int> cell (bool tone, int n) const
     {
@@ -317,15 +320,15 @@ struct S5Editor::Library : public juce::Component
             }
     }
 
-    S5Editor& ed;
+    S5Panel& ed;
 };
 
 //==============================================================================
 // Multi / MIDI: what the unit has in its function and MIDI areas (read only).
 
-struct S5Editor::MultiView : public juce::Component
+struct S5Panel::MultiView : public juce::Component
 {
-    MultiView (S5Editor& e) : ed (e) {}
+    MultiView (S5Panel& e) : ed (e) {}
 
     void paint (juce::Graphics& g) override
     {
@@ -384,14 +387,14 @@ struct S5Editor::MultiView : public juce::Component
                     0, getHeight() - 18, getWidth(), 16, juce::Justification::centredLeft);
     }
 
-    S5Editor& ed;
+    S5Panel& ed;
 };
 
 //==============================================================================
 
-struct S5Editor::MonitorView : public juce::Component
+struct S5Panel::MonitorView : public juce::Component
 {
-    MonitorView (S5Editor& e) : ed (e) {}
+    MonitorView (S5Panel& e) : ed (e) {}
     void paint (juce::Graphics& g) override
     {
         const auto lines = ed.proc.getMonitor();
@@ -402,12 +405,97 @@ struct S5Editor::MonitorView : public juce::Component
         for (int i = first; i < lines.size(); ++i)
             g.drawText (lines[i], 0, (i - first) * 15, getWidth(), 15, juce::Justification::centredLeft, true);
     }
-    S5Editor& ed;
+    S5Panel& ed;
+};
+
+// The samples of the tone being edited (its wave segments), with Start, Loop and End. Read only: READ WAVE
+// asks the S-550 for the segments with RQ1. Points are counted inside the wave bank.
+struct S5Panel::WaveView : public juce::Component
+{
+    WaveView (S5Panel& e) : ed (e) {}
+    bool zoomLoop = false;
+
+    void paint (juce::Graphics& g) override
+    {
+        const int n = ed.proc.getCurrentTone();
+        const auto t = ed.proc.getTone (n);
+        const int bank = S5Processor::waveBankOfTone (n, t[0x0d]);
+        const int top = juce::jlimit (0, s5::segmentsPerBank - 1, (int) t[0x0e]);
+        const int len = juce::jlimit (1, s5::segmentsPerBank - top, (int) t[0x0f]);
+        auto point = [&] (int off) { return (t[(size_t) off] << 16) | (t[(size_t) off + 1] << 8) | t[(size_t) off + 2]; };
+        const int start = point (0x10), end = point (0x13), loop = point (0x16);
+
+        int from = top * s5::samplesPerSegment, count = len * s5::samplesPerSegment;
+        if (zoomLoop && end > loop)
+        {
+            const int span = end - loop;
+            from = juce::jmax (0, loop - span / 4);
+            count = juce::jmax (64, juce::jmin (s5::samplesPerBank - from, span + span / 2));
+        }
+        auto r = getLocalBounds().reduced (0, 18).toFloat();
+        g.setColour (phosLine);
+        g.drawRect (r);
+        g.drawHorizontalLine ((int) r.getCentreY(), r.getX(), r.getRight());
+
+        const auto samples = ed.proc.getWave (bank, from, count);
+        const int w = (int) r.getWidth();
+        auto xOf = [&] (int smp) { return r.getX() + (float) (smp - from) * r.getWidth() / (float) count; };
+        g.setColour (phos);
+        for (int x = 0; x < w; ++x)
+        {
+            const int a = (int) ((int64_t) x * count / w), b = juce::jmax (a + 1, (int) ((int64_t) (x + 1) * count / w));
+            const int seg = (from + a) / s5::samplesPerSegment;
+            if (! ed.proc.isSegmentKnown (bank, juce::jmin (seg, s5::segmentsPerBank - 1)))
+                continue;
+            int lo = 2047, hi = -2048;
+            for (int i = a; i < b && i < count; ++i)
+            {
+                lo = juce::jmin (lo, (int) samples[(size_t) i]);
+                hi = juce::jmax (hi, (int) samples[(size_t) i]);
+            }
+            const float y1 = r.getCentreY() - (float) hi / 2048.0f * r.getHeight() / 2.0f;
+            const float y2 = r.getCentreY() - (float) lo / 2048.0f * r.getHeight() / 2.0f;
+            g.drawVerticalLine ((int) r.getX() + x, y1, juce::jmax (y1 + 1.0f, y2));
+        }
+        // Segment borders and the parts not read yet.
+        g.setFont (mono (11.0f));
+        for (int s = from / s5::samplesPerSegment; s * s5::samplesPerSegment < from + count && s < s5::segmentsPerBank; ++s)
+        {
+            const float x0 = juce::jmax (r.getX(), xOf (s * s5::samplesPerSegment));
+            const float x1 = juce::jmin (r.getRight(), xOf ((s + 1) * s5::samplesPerSegment));
+            g.setColour (phosLine);
+            g.drawVerticalLine ((int) x0, r.getY(), r.getBottom());
+            if (! ed.proc.isSegmentKnown (bank, s))
+            {
+                g.setColour (phosDim);
+                g.drawText ("seg " + juce::String (s + 1) + " not read", juce::Rectangle<float> (x0, r.getCentreY() - 20, x1 - x0, 16),
+                            juce::Justification::centred, true);
+            }
+        }
+        auto marker = [&] (int smp, const char* name, juce::Colour c)
+        {
+            if (smp < from || smp > from + count)
+                return;
+            const float x = xOf (smp);
+            g.setColour (c);
+            g.drawVerticalLine ((int) x, r.getY() - 14, r.getBottom());
+            g.drawText (name, juce::Rectangle<float> (x + 3, r.getY() - 16, 80, 14), juce::Justification::centredLeft);
+        };
+        marker (start, "START", phosBright);
+        marker (loop, "LOOP", juce::Colour (0xffffd060));
+        marker (end, "END", phosBright);
+        g.setColour (phosDim);
+        g.drawText ("Wave " + juce::String::charToString ((juce::juce_wchar) ('A' + bank)) + "  segments " + juce::String (top + 1) + "-"
+                        + juce::String (top + len) + "   samples " + juce::String (from) + "-" + juce::String (from + count)
+                        + "   start " + juce::String (start) + "  loop " + juce::String (loop) + "  end " + juce::String (end),
+                    getLocalBounds().removeFromBottom (16), juce::Justification::centredLeft, true);
+    }
+    S5Panel& ed;
 };
 
 //==============================================================================
 
-S5Editor::S5Editor (S5Processor& p) : AudioProcessorEditor (p), proc (p)
+S5Panel::S5Panel (S5Processor& p) : proc (p)
 {
     lnf.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2c2c30));
     lnf.setColour (juce::TextButton::textColourOffId, juce::Colours::white.withAlpha (0.9f));
@@ -529,6 +617,21 @@ S5Editor::S5Editor (S5Processor& p) : AudioProcessorEditor (p), proc (p)
     addChildComponent (*library);
     addChildComponent (*multiView);
     addChildComponent (*monitorView);
+    waveView = std::make_unique<WaveView> (*this);
+    addChildComponent (*waveView);
+    for (auto* b : { &readWaveBtn, &waveZoomBtn })
+    {
+        b->setColour (juce::TextButton::buttonColourId, phosBg);
+        b->setColour (juce::TextButton::textColourOffId, phosBright);
+        addChildComponent (b);
+    }
+    readWaveBtn.onClick = [this] { proc.readToneWave(); };
+    waveZoomBtn.onClick = [this]
+    {
+        waveView->zoomLoop = ! waveView->zoomLoop;
+        waveZoomBtn.setButtonText (waveView->zoomLoop ? "ZOOM: ALL" : "ZOOM: LOOP");
+        waveView->repaint();
+    };
 
     setSize (W, H);
     proc.addChangeListener (this);
@@ -537,13 +640,13 @@ S5Editor::S5Editor (S5Processor& p) : AudioProcessorEditor (p), proc (p)
     startTimerHz (15);
 }
 
-S5Editor::~S5Editor()
+S5Panel::~S5Panel()
 {
     proc.removeChangeListener (this);
     setLookAndFeel (nullptr);
 }
 
-S5Editor::Field* S5Editor::addField (const juce::String& id, const juce::String& label, int pg)
+S5Panel::Field* S5Panel::addField (const juce::String& id, const juce::String& label, int pg)
 {
     const int idx = S5Processor::paramIndex (id);
     jassert (idx >= 0);
@@ -553,7 +656,7 @@ S5Editor::Field* S5Editor::addField (const juce::String& id, const juce::String&
     return f;
 }
 
-void S5Editor::layoutGrid (const std::vector<Field*>& fs, juce::Rectangle<int> area, int cols, int rowH)
+void S5Panel::layoutGrid (const std::vector<Field*>& fs, juce::Rectangle<int> area, int cols, int rowH)
 {
     const int colW = area.getWidth() / cols;
     for (size_t i = 0; i < fs.size(); ++i)
@@ -561,7 +664,7 @@ void S5Editor::layoutGrid (const std::vector<Field*>& fs, juce::Rectangle<int> a
                           colW - 14, rowH - 2);
 }
 
-void S5Editor::showPage (int pg)
+void S5Panel::showPage (int pg)
 {
     page = pg;
     for (int i = 0; i < numPages; ++i)
@@ -582,11 +685,14 @@ void S5Editor::showPage (int pg)
     library->setVisible (pg == libraryPage);
     multiView->setVisible (pg == multiPage);
     monitorView->setVisible (pg == monitorPage);
+    waveView->setVisible (pg == wavePage);
+    readWaveBtn.setVisible (pg == wavePage);
+    waveZoomBtn.setVisible (pg == wavePage);
     resized();
     repaint();
 }
 
-void S5Editor::resized()
+void S5Panel::resized()
 {
     int x = 14;
     for (auto* b : { &getBtn, &getAllBtn, &sendToneBtn, &sendPatchBtn, &loadBtn, &saveBtn, &setupBtn })
@@ -679,9 +785,18 @@ void S5Editor::resized()
     library->setBounds (inner);
     multiView->setBounds (inner);
     monitorView->setBounds (inner);
+    {
+        auto w = inner;
+        auto bar = w.removeFromTop (28);
+        readWaveBtn.setBounds (bar.removeFromLeft (130));
+        bar.removeFromLeft (8);
+        waveZoomBtn.setBounds (bar.removeFromLeft (130));
+        w.removeFromTop (8);
+        waveView->setBounds (w);
+    }
 }
 
-void S5Editor::paint (juce::Graphics& g)
+void S5Panel::paint (juce::Graphics& g)
 {
     g.fillAll (juce::Colour (0xff1b1b1d));
 
@@ -710,7 +825,7 @@ void S5Editor::paint (juce::Graphics& g)
     g.drawRect (vfd, 2);
     g.setColour (juce::Colour (0xff5cf0c0));
     g.setFont (mono (14.0f));
-    const auto pageName = juce::StringArray { "Tone PRM", "Patch PRM", "Multi / MIDI", "Library", "MIDI monitor" }[page];
+    const auto pageName = juce::StringArray { "Tone PRM", "Patch PRM", "Multi / MIDI", "Library", "MIDI monitor", "Wave" }[page];
     g.drawText ("EDIT  " + pageName + "   T " + toneLabel (proc, proc.getCurrentTone()) + "   P " + patchLabel (proc, proc.getCurrentPatch()),
                 vfd.reduced (10, 4).removeFromTop (20), juce::Justification::centredLeft, true);
     g.setFont (mono (12.0f));
@@ -737,12 +852,11 @@ void S5Editor::paint (juce::Graphics& g)
     g.fillRoundedRectangle (monitorArea.toFloat().expanded (6.0f), 12.0f);
     g.setColour (phosBg);
     g.fillRect (monitorArea);
-    const juce::StringArray tabs { "TONE", "PATCH", "MULTI / MIDI", "LIBRARY", "MIDI MONITOR" };
     int tx = tabArea.getX();
     g.setFont (mono (13.0f, true));
-    for (int i = 0; i < tabs.size(); ++i)
+    for (int i : tabOrder)
     {
-        const int w = 30 + tabs[i].length() * 9;
+        const int w = 30 + tabNames[i].length() * 9;
         juce::Rectangle<int> r (tx, tabArea.getY(), w, tabArea.getHeight());
         if (i == page)
         {
@@ -755,7 +869,7 @@ void S5Editor::paint (juce::Graphics& g)
             g.setColour (phosDim);
             g.drawRect (r);
         }
-        g.drawText (tabs[i], r, juce::Justification::centred);
+        g.drawText (tabNames[i], r, juce::Justification::centred);
         tx += w + 6;
     }
     for (int i = 0; i < 4; ++i)
@@ -785,15 +899,14 @@ void S5Editor::paint (juce::Graphics& g)
                 14, H - 26, W - 28, 16, juce::Justification::centredLeft);
 }
 
-void S5Editor::mouseDown (const juce::MouseEvent& e)
+void S5Panel::mouseDown (const juce::MouseEvent& e)
 {
     if (! tabArea.contains (e.getPosition()))
         return;
-    const juce::StringArray tabs { "TONE", "PATCH", "MULTI / MIDI", "LIBRARY", "MIDI MONITOR" };
     int tx = tabArea.getX();
-    for (int i = 0; i < tabs.size(); ++i)
+    for (int i : tabOrder)
     {
-        const int w = 30 + tabs[i].length() * 9;
+        const int w = 30 + tabNames[i].length() * 9;
         if (e.x >= tx && e.x < tx + w)
         {
             showPage (i);
@@ -803,7 +916,7 @@ void S5Editor::mouseDown (const juce::MouseEvent& e)
     }
 }
 
-void S5Editor::refresh()
+void S5Panel::refresh()
 {
     const int t = proc.getCurrentTone(), p = proc.getCurrentPatch();
     toneSel.setButtonText (toneLabel (proc, t) + "   v");
@@ -824,7 +937,7 @@ void S5Editor::refresh()
         << "End    " << point (0x13) << "  (" << secs (point (0x13)) << ")\n"
         << "Loop   " << point (0x16) << "  (" << secs (point (0x16)) << ")\n"
         << "Length " << point (0x66) << "\n"
-        << "Samples counted inside the wave bank.";
+        << "Samples counted inside the wave bank.\nWAVE page: READ WAVE shows the samples.";
     pointsLabel.setText (txt, juce::dontSendNotification);
     shownPatchTones = proc.patchTones (p);
     patchTonesLabel.setText ("TONES OF PATCH " + juce::String (s5::patchName (p)) + " (middle C first)", juce::dontSendNotification);
@@ -851,9 +964,9 @@ void S5Editor::refresh()
     multiView->repaint();
 }
 
-void S5Editor::changeListenerCallback (juce::ChangeBroadcaster*) { refresh(); }
+void S5Panel::changeListenerCallback (juce::ChangeBroadcaster*) { refresh(); }
 
-void S5Editor::timerCallback()
+void S5Panel::timerCallback()
 {
     for (auto s = proc.takeStatus(); s.isNotEmpty(); s = proc.takeStatus())
         statusText = s;
@@ -865,6 +978,11 @@ void S5Editor::timerCallback()
         if (page == monitorPage)
             monitorView->repaint();
     }
+    if (page == wavePage && proc.getWaveRevision() != lastWaveRevision)
+    {
+        lastWaveRevision = proc.getWaveRevision();
+        waveView->repaint();
+    }
     if (proc.getRevision() != lastRevision)
     {
         lastRevision = proc.getRevision();
@@ -874,7 +992,7 @@ void S5Editor::timerCallback()
         repaint (0, 0, W, 80);
 }
 
-void S5Editor::chooseTone()
+void S5Panel::chooseTone()
 {
     juce::PopupMenu m, b1, b2;
     for (int n = 0; n < s5::numTones; ++n)
@@ -884,7 +1002,7 @@ void S5Editor::chooseTone()
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&toneSel), [this] (int r) { if (r > 0) proc.selectTone (r - 1); });
 }
 
-void S5Editor::choosePatch()
+void S5Panel::choosePatch()
 {
     juce::PopupMenu m;
     for (int n = 0; n < s5::numPatches; ++n)
@@ -892,7 +1010,7 @@ void S5Editor::choosePatch()
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&patchSel), [this] (int r) { if (r > 0) proc.selectPatch (r - 1); });
 }
 
-void S5Editor::chooseBrush()
+void S5Panel::chooseBrush()
 {
     juce::PopupMenu m, b1, b2;
     for (int n = 0; n < s5::numTones; ++n)
@@ -909,7 +1027,7 @@ void S5Editor::chooseBrush()
     });
 }
 
-void S5Editor::showSetup()
+void S5Panel::showSetup()
 {
     juce::PopupMenu m, outs, ins, ids;
     const auto outDevs = juce::MidiOutput::getAvailableDevices();
@@ -936,7 +1054,7 @@ void S5Editor::showSetup()
     });
 }
 
-void S5Editor::loadFile()
+void S5Panel::loadFile()
 {
     chooser = std::make_unique<juce::FileChooser> ("Load S-550 .syx (scene, backup, tone or patch)", proc.getDataFolder(), "*.syx");
     chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& c)
@@ -949,7 +1067,7 @@ void S5Editor::loadFile()
     });
 }
 
-void S5Editor::saveFile (int what)
+void S5Panel::saveFile (int what)
 {
     const juce::String name = what == 0 ? "Scene" : what == 1 ? "Tone " + proc.toneName (proc.getCurrentTone()) : "Patch " + proc.patchName (proc.getCurrentPatch());
     chooser = std::make_unique<juce::FileChooser> ("Save .syx", proc.getDataFolder().getChildFile (name.trim() + ".syx"), "*.syx");
@@ -963,4 +1081,26 @@ void S5Editor::saveFile (int what)
         statusText = ok ? "Saved " + f.getFileName() : "Nothing to save (read the unit first)";
         repaint();
     });
+}
+
+//==============================================================================
+
+S5Editor::S5Editor (S5Processor& p) : AudioProcessorEditor (p), proc (p), panel (p)
+{
+    addAndMakeVisible (panel);
+    setResizable (true, true);
+    if (auto* c = getConstrainer())
+    {
+        c->setFixedAspectRatio ((double) W / (double) H);
+        c->setSizeLimits (W / 2, H / 2, W * 2, H * 2);
+    }
+    const int w = juce::jlimit (W / 2, W * 2, proc.getEditorWidth());
+    setSize (w, juce::roundToInt ((double) w * H / W));
+}
+
+void S5Editor::resized()
+{
+    const float k = (float) getWidth() / (float) W;
+    panel.setTransform (juce::AffineTransform::scale (k));
+    proc.setEditorWidth (getWidth());
 }
