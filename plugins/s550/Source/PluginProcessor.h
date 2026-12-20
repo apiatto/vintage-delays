@@ -104,6 +104,13 @@ public:
     void setPatchName (const juce::String&);
     void setKey (int row, int key, int tone);   // row 0 = 1st tone, 1 = 2nd tone; key 0-108
     void setKeys (int row, int fromKey, int toKey, int tone);
+    // PLAY page (function area, RAM): part A-H channel (0-15, 16 = Off), patch (0-31), level; voice mode;
+    // a patch's output (0-7 = 1-8, 8 = tone). Needs GET ALL first. Device ID and Exclusive are never written.
+    enum PartField { partChannel, partPatch, partLevel };
+    void setPartValue (PartField, int part, int value);
+    void setVoiceMode (int value);
+    void setPatchOutput (int patch, int value);
+    static bool isPlayPageWrite (const s5::Parsed&);
 
     // ---- MIDI ports ---------------------------------------------------------------------------
     void setOutputPort (const juce::String& identifier);

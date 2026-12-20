@@ -198,6 +198,33 @@ int main()
     CHECK (backups.size() == 1);
     // GET ALL read the unit again: tone 0 is the unit's (cutoff 0, name 0R Xpres), the editor's changes were not sent as a tone.
     CHECK (proc.toneName (0) == "0R Xpres");
+    // PLAY page: part C to channel 3 -> one DT1 at function + 2 * (0x11 + 2); level; MIDI area never written.
+    {
+        sink.sent.clear();
+        proc.setPartValue (S5Processor::partChannel, 2, 2);
+        proc.setPartValue (S5Processor::partLevel, 0, 100);
+        proc.setVoiceMode (1);
+        tick (200);
+        CHECK (sink.sent.size() == 3);
+        if (sink.sent.size() == 3)
+        {
+            CHECK (sink.sent[0] == s5::dt1Byte (0, s5::functionBase, s5::fnMultiCh + 2, 2));
+            CHECK (sink.sent[1] == s5::dt1Byte (0, s5::functionBase, s5::fnMultiLevel, 100));
+            CHECK (sink.sent[2] == s5::dt1Byte (0, s5::functionBase, s5::fnVoiceMode, 1));
+        }
+        CHECK (proc.getFunction()[(size_t) (s5::fnMultiCh + 2)] == 2);
+        auto parsed = [] (const s5::Bytes& b) { return *s5::parse (b.data(), b.size()); };
+        CHECK (! S5Processor::isPlayPageWrite (parsed (s5::dt1Byte (0, s5::midiBase, s5::miDeviceId, 3))));
+        CHECK (! S5Processor::isPlayPageWrite (parsed (s5::dt1Byte (0, s5::functionBase, s5::fnExtCtrl, 0))));
+        CHECK (! S5Processor::isPlayPageWrite (parsed (s5::dt1Byte (0, s5::functionBase, s5::fnLabel1, 65))));
+        CHECK (S5Processor::isPlayPageWrite (parsed (s5::dt1Byte (0, s5::functionBase, s5::fnMultiPatch + 7, 3))));
+        // Output of a patch that is not being edited.
+        sink.sent.clear();
+        proc.setPatchOutput (5, 2);
+        tick (100);
+        CHECK (sink.sent.size() == 1 && sink.sent[0] == s5::dt1Byte (0, s5::patchAddr (5), 0xf3, 2));
+    }
+
     // READ WAVE: tone 0 (wave A, segment 1, one segment) -> one RQ1 of a segment, samples decoded.
     {
         sink.sent.clear();

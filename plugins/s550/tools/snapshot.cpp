@@ -111,6 +111,13 @@ int main (int argc, char** argv)
     {
         std::vector<uint8_t> f (512, 0);
         f[s5::fnExtCtrl] = 1;
+        const uint8_t ch[] = { 0, 16, 13, 14, 15, 1, 16, 16 };   // as on Ale's disk
+        for (int i = 0; i < 8; ++i)
+        {
+            f[(size_t) (s5::fnMultiCh + i)] = ch[i];
+            f[(size_t) (s5::fnMultiPatch + i)] = (uint8_t) i;
+            f[(size_t) (s5::fnMultiLevel + i)] = 127;
+        }
         setName (f.data() + s5::fnLabel1, "MIDI-STACK  D-50 TEXTURES", s5::fnLabelLen);
         for (auto& m : s5::dt1Block (0, s5::functionBase, f.data(), f.size(), 128))
             feed (m);
@@ -158,7 +165,7 @@ int main (int argc, char** argv)
 
     std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
     auto* editor = dynamic_cast<S5Editor*> (ed.get());
-    const juce::StringArray pages { "tone", "patch", "multi", "library", "monitor", "wave" };
+    const juce::StringArray pages { "tone", "patch", "play", "library", "monitor", "wave" };
     editor->showPage (juce::jmax (0, pages.indexOf (page)));
     juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
     const auto img = editor->createComponentSnapshot (editor->getLocalBounds(), true, scale);

@@ -6,8 +6,8 @@ const juce::Colour phos (0xff6dff9a), phosDim (0xff2f8f52), phosBg (0xff0a1a10),
 const juce::Colour rackTop (0xff26262a), rackBottom (0xff141416);
 constexpr int W = S5Panel::W, H = S5Panel::H;
 
-const juce::StringArray tabNames { "TONE", "PATCH", "MULTI / MIDI", "LIBRARY", "MIDI MONITOR", "WAVE" };
-const int tabOrder[] = { 0, 5, 1, 2, 3, 4 };   // TONE, WAVE, PATCH, MULTI / MIDI, LIBRARY, MIDI MONITOR
+const juce::StringArray tabNames { "TONE", "PATCH", "PLAY", "LIBRARY", "MIDI MONITOR", "WAVE" };
+const int tabOrder[] = { 2, 0, 5, 1, 3, 4 };   // PLAY, TONE, WAVE, PATCH, LIBRARY, MIDI MONITOR
 
 juce::Font mono (float h, bool bold = false)
 {
@@ -324,70 +324,182 @@ struct S5Panel::Library : public juce::Component
 };
 
 //==============================================================================
-// Multi / MIDI: what the unit has in its function and MIDI areas (read only).
+// PLAY: the parts of the multi (function area, editable) and the MIDI receive switches (read only).
 
 struct S5Panel::MultiView : public juce::Component
 {
     MultiView (S5Panel& e) : ed (e) {}
 
+    // Like the PLAY page of the S-550: 8 parts with channel, patch, output (of the patch) and level.
+    // Click the part letter to edit that patch; click CH, Patch or Out for a list; drag Level up and down.
+    static constexpr int rowH = 26, top = 56, xPart = 0, xCh = 90, xPatch = 170, xOut = 560, xLevel = 640, wLevel = 90;
+
+    juce::Rectangle<int> cell (int part, int x, int w) const { return { x, top + part * rowH, w, rowH - 2 }; }
+
     void paint (juce::Graphics& g) override
     {
         auto& p = ed.proc;
-        g.setFont (mono (13.0f));
         if (! p.isFunctionKnown() || ! p.isMidiKnown())
         {
+            g.setFont (mono (13.0f));
             g.setColour (phos);
-            g.drawText ("Not read yet: GET ALL reads function and MIDI settings.", getLocalBounds(), juce::Justification::centred);
+            g.drawText ("Not read yet: GET ALL reads the PLAY settings.", getLocalBounds(), juce::Justification::centred);
             return;
         }
         const auto fn = p.getFunction(), mi = p.getMidi();
-        const int colW = 100, x0 = 170;
-        int y = 0;
-        auto row = [&] (const juce::String& label, std::function<juce::String (int)> val)
-        {
-            g.setColour (phos);
-            g.drawText (label, 0, y, x0, 20, juce::Justification::centredLeft);
-            g.setColour (phosBright);
-            for (int i = 0; i < 8; ++i)
-                g.drawText (val (i), x0 + i * colW, y, colW, 20, juce::Justification::centred);
-            y += 22;
-        };
-        row ("Part", [] (int i) { return juce::String::charToString ((juce::juce_wchar) ('A' + i)); });
-        g.setColour (phosLine);
-        g.drawHorizontalLine (y - 2, 0.0f, (float) getWidth());
-        auto onOff = [] (int v) { return juce::String (v ? "On" : "Off"); };
-        row ("RX channel", [&] (int i) { const int c = mi[(size_t) (s5::miRxCh + i)]; return c >= 16 ? juce::String ("Off") : juce::String (c + 1); });
-        row ("Patch", [&] (int i) { const int n = fn[(size_t) (s5::fnMultiPatch + i)]; return n < 32 ? juce::String (s5::patchName (n)) : juce::String (n); });
-        row ("Level", [&] (int i) { return juce::String (fn[(size_t) (s5::fnMultiLevel + i)]); });
-        row ("Prog change", [&] (int i) { return onOff (mi[(size_t) (s5::miRxPc + i)]); });
-        row ("Bender", [&] (int i) { return onOff (mi[(size_t) (s5::miRxBend + i)]); });
-        row ("Bend range", [&] (int i) { return onOff (mi[(size_t) (s5::miRxBendRange + i)]); });
-        row ("Modulation", [&] (int i) { return onOff (mi[(size_t) (s5::miRxMod + i)]); });
-        row ("Hold", [&] (int i) { return onOff (mi[(size_t) (s5::miRxHold + i)]); });
-        row ("Aftertouch", [&] (int i) { return onOff (mi[(size_t) (s5::miRxAt + i)]); });
-        row ("Volume", [&] (int i) { return onOff (mi[(size_t) (s5::miRxVol + i)]); });
-        y += 14;
-        static const char* ext[] = { "Off", "Mouse", "RC-100" };
         const int vm = fn[(size_t) s5::fnVoiceMode];
-        const juce::String lines[] = {
-            "Master tune      " + juce::String ((int) (int8_t) fn[(size_t) s5::fnMasterTune]),
-            "Voice mode       " + (vm == 0 ? juce::String ("Auto (last note priority)") : vm == 1 ? juce::String ("Auto (first note priority)") : "Fix mode " + juce::String (vm - 1)),
-            "Ext controller   " + juce::String (fn[(size_t) s5::fnExtCtrl] < 3 ? ext[fn[(size_t) s5::fnExtCtrl]] : "?"),
-            "System exclusive " + juce::String (mi[(size_t) s5::miSysex] ? "On" : "Off") + "    Device ID " + juce::String (mi[(size_t) s5::miDeviceId] + 1),
-            "Disk label       " + juce::String (s5::readText (fn.data(), s5::fnLabel1, 12)).trim(),
-        };
-        for (auto& l : lines)
+        g.setFont (mono (15.0f, true));
+        g.setColour (phosBright);
+        g.drawText (voiceModeText (vm), 0, 0, 420, 22, juce::Justification::centredLeft);
+        g.setColour (phosDim);
+        g.setFont (mono (12.0f));
+        g.drawText ("(click to change)", 300, 0, 200, 22, juce::Justification::centredLeft);
+        g.setFont (mono (15.0f, true));
+        g.setColour (phos);
+        g.drawText ("PART", xPart, top - 26, 80, 22, juce::Justification::centredLeft);
+        g.drawText ("CH", xCh, top - 26, 60, 22, juce::Justification::centred);
+        g.drawText ("Patch", xPatch, top - 26, 200, 22, juce::Justification::centredLeft);
+        g.drawText ("Out", xOut, top - 26, 60, 22, juce::Justification::centred);
+        g.drawText ("Level", xLevel, top - 26, wLevel, 22, juce::Justification::centred);
+        for (int i = 0; i < 8; ++i)
+        {
+            const int ch = fn[(size_t) (s5::fnMultiCh + i)], pn = fn[(size_t) (s5::fnMultiPatch + i)] & 31,
+                      lv = fn[(size_t) (s5::fnMultiLevel + i)];
+            const bool on = ch < 16, editing = pn == p.getCurrentPatch();
+            const auto patch = p.getPatch (pn);
+            if (editing)
+            {
+                g.setColour (phosLine);
+                g.fillRect (0, top + i * rowH, getWidth(), rowH - 2);
+            }
+            g.setColour (on ? phosBright : phosDim);
+            g.drawText (juce::String::charToString ((juce::juce_wchar) ('A' + i)) + (editing ? "  <" : ""), cell (i, xPart, 80), juce::Justification::centredLeft);
+            g.drawText (on ? juce::String (ch + 1) : juce::String ("Off"), cell (i, xCh, 60), juce::Justification::centred);
+            g.drawText (juce::String (s5::patchName (pn)) + "  " + p.patchName (pn), cell (i, xPatch, 360), juce::Justification::centredLeft);
+            const int out = patch[0xf3];
+            g.drawText (out < 8 ? juce::String (out + 1) : juce::String ("Tone"), cell (i, xOut, 60), juce::Justification::centred);
+            auto lr = cell (i, xLevel, wLevel);
+            g.setColour (phosDim);
+            g.fillRect (lr.withHeight (2).withY (lr.getBottom() - 2).withWidth (lv * wLevel / 127));
+            g.setColour (on ? phosBright : phosDim);
+            g.drawText (juce::String (lv), lr, juce::Justification::centred);
+        }
+        // MIDI receive switches and the rest: read only.
+        int y = top + 8 * rowH + 20;
+        g.setFont (mono (12.0f));
+        g.setColour (phosDim);
+        g.drawText ("MIDI receive (read only, change on the S-550)", 0, y, 600, 18, juce::Justification::centredLeft);
+        y += 20;
+        auto onOff = [] (int v) { return juce::String (v ? "On" : "-"); };
+        auto row = [&] (const juce::String& label, int base)
         {
             g.setColour (phos);
-            g.drawText (l, 0, y, getWidth(), 20, juce::Justification::centredLeft);
-            y += 22;
-        }
+            g.drawText (label, 0, y, 140, 18, juce::Justification::centredLeft);
+            for (int i = 0; i < 8; ++i)
+                g.drawText (onOff (mi[(size_t) (base + i)]), 150 + i * 70, y, 70, 18, juce::Justification::centred);
+            y += 18;
+        };
+        g.setColour (phos);
+        for (int i = 0; i < 8; ++i)
+            g.drawText (juce::String::charToString ((juce::juce_wchar) ('A' + i)), 150 + i * 70, y, 70, 18, juce::Justification::centred);
+        y += 18;
+        row ("Prog change", s5::miRxPc);
+        row ("Bender", s5::miRxBend);
+        row ("Modulation", s5::miRxMod);
+        row ("Hold", s5::miRxHold);
+        row ("Aftertouch", s5::miRxAt);
+        row ("Volume", s5::miRxVol);
+        y += 10;
+        static const char* ext[] = { "Off", "Mouse", "RC-100" };
+        g.setColour (phos);
+        g.drawText ("Master tune " + juce::String ((int) (int8_t) fn[(size_t) s5::fnMasterTune])
+                        + "   Ext controller " + juce::String (fn[(size_t) s5::fnExtCtrl] < 3 ? ext[fn[(size_t) s5::fnExtCtrl]] : "?")
+                        + "   System exclusive " + juce::String (mi[(size_t) s5::miSysex] ? "On" : "Off")
+                        + "   Device ID " + juce::String (mi[(size_t) s5::miDeviceId] + 1)
+                        + "   Disk " + juce::String (s5::readText (fn.data(), s5::fnLabel1, 12)).trim(),
+                    0, y, getWidth(), 18, juce::Justification::centredLeft);
         g.setColour (phosDim);
-        g.drawText ("Read only: these settings are changed on the S-550 (MIDI and FUNC modes), so the editor can never lock itself out.",
+        g.drawText ("Changes go to the S-550 RAM at once (the floppy does not change). The part you click is edited in TONE and PATCH.",
                     0, getHeight() - 18, getWidth(), 16, juce::Justification::centredLeft);
     }
 
+    static juce::String voiceModeText (int vm)
+    {
+        return vm == 0 ? juce::String ("Last Note Priority") : vm == 1 ? juce::String ("First Note Priority") : "Fix mode " + juce::String (vm - 1);
+    }
+
+    int partAt (juce::Point<int> pt) const
+    {
+        const int i = (pt.y - top) / rowH;
+        return pt.y >= top && i >= 0 && i < 8 ? i : -1;
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        auto& p = ed.proc;
+        if (! p.isFunctionKnown())
+            return;
+        const auto fn = p.getFunction();
+        if (e.y < 22)
+        {
+            juce::PopupMenu m;
+            for (int v = 0; v < 24; ++v)
+                m.addItem (v + 1, voiceModeText (v), true, v == fn[(size_t) s5::fnVoiceMode]);
+            m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (localAreaToGlobal (juce::Rectangle<int> (e.x, e.y, 1, 1))),
+                             [this] (int r) { if (r > 0) ed.proc.setVoiceMode (r - 1); });
+            return;
+        }
+        const int part = partAt (e.getPosition());
+        if (part < 0)
+            return;
+        const int pn = fn[(size_t) (s5::fnMultiPatch + part)] & 31;
+        const auto at = juce::PopupMenu::Options().withTargetScreenArea (localAreaToGlobal (juce::Rectangle<int> (e.x, e.y, 1, 1)));
+        if (e.x < xCh)
+        {
+            p.selectPatch (pn);
+        }
+        else if (e.x < xPatch)
+        {
+            juce::PopupMenu m;
+            for (int c = 0; c < 16; ++c)
+                m.addItem (c + 1, "Channel " + juce::String (c + 1), true, fn[(size_t) (s5::fnMultiCh + part)] == c);
+            m.addItem (17, "Off", true, fn[(size_t) (s5::fnMultiCh + part)] >= 16);
+            m.showMenuAsync (at, [this, part] (int r) { if (r > 0) ed.proc.setPartValue (S5Processor::partChannel, part, r - 1); });
+        }
+        else if (e.x < xOut)
+        {
+            juce::PopupMenu m;
+            for (int n = 0; n < s5::numPatches; ++n)
+                m.addItem (n + 1, juce::String (s5::patchName (n)) + "  " + p.patchName (n), true, n == pn);
+            m.showMenuAsync (at, [this, part] (int r) { if (r > 0) ed.proc.setPartValue (S5Processor::partPatch, part, r - 1); });
+        }
+        else if (e.x < xLevel)
+        {
+            juce::PopupMenu m;
+            const int out = p.getPatch (pn)[0xf3];
+            for (int o = 0; o < 8; ++o)
+                m.addItem (o + 1, "Output " + juce::String (o + 1), true, out == o);
+            m.addItem (9, "Tone (each tone's own output)", true, out == 8);
+            m.showMenuAsync (at, [this, pn] (int r) { if (r > 0) ed.proc.setPatchOutput (pn, r - 1); });
+        }
+        else
+        {
+            dragPart = part;
+            dragStart = fn[(size_t) (s5::fnMultiLevel + part)];
+        }
+    }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (dragPart < 0)
+            return;
+        ed.proc.setPartValue (S5Processor::partLevel, dragPart, juce::jlimit (0, 127, dragStart - e.getDistanceFromDragStartY() / 2));
+    }
+
+    void mouseUp (const juce::MouseEvent&) override { dragPart = -1; }
+
     S5Panel& ed;
+    int dragPart = -1, dragStart = 0;
 };
 
 //==============================================================================
@@ -825,7 +937,7 @@ void S5Panel::paint (juce::Graphics& g)
     g.drawRect (vfd, 2);
     g.setColour (juce::Colour (0xff5cf0c0));
     g.setFont (mono (14.0f));
-    const auto pageName = juce::StringArray { "Tone PRM", "Patch PRM", "Multi / MIDI", "Library", "MIDI monitor", "Wave" }[page];
+    const auto pageName = juce::StringArray { "Tone PRM", "Patch PRM", "PLAY", "Library", "MIDI monitor", "Wave" }[page];
     g.drawText ("EDIT  " + pageName + "   T " + toneLabel (proc, proc.getCurrentTone()) + "   P " + patchLabel (proc, proc.getCurrentPatch()),
                 vfd.reduced (10, 4).removeFromTop (20), juce::Justification::centredLeft, true);
     g.setFont (mono (12.0f));

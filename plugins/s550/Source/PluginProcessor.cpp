@@ -417,6 +417,55 @@ void S5Processor::setKeys (int row, int fromKey, int toKey, int tone)
     sendChangeMessage();
 }
 
+void S5Processor::setPartValue (PartField f, int part, int value)
+{
+    if (! isFunctionKnown() || part < 0 || part > 7)
+        return;
+    const int off = (f == partChannel ? s5::fnMultiCh : f == partPatch ? s5::fnMultiPatch : s5::fnMultiLevel) + part;
+    const uint8_t b = (uint8_t) (f == partChannel ? juce::jlimit (0, 16, value)
+                                 : f == partPatch ? juce::jlimit (0, s5::numPatches - 1, value) : juce::jlimit (0, 127, value));
+    {
+        const juce::SpinLock::ScopedLockType lock (memLock);
+        mem[(size_t) (functionAt + off)] = b;
+    }
+    ++revision;
+    queueBytes (s5::functionBase, off, &b, 1, true);
+    sendChangeMessage();
+}
+
+void S5Processor::setVoiceMode (int value)
+{
+    if (! isFunctionKnown())
+        return;
+    const uint8_t b = (uint8_t) juce::jlimit (0, 23, value);
+    {
+        const juce::SpinLock::ScopedLockType lock (memLock);
+        mem[(size_t) (functionAt + s5::fnVoiceMode)] = b;
+    }
+    ++revision;
+    queueBytes (s5::functionBase, s5::fnVoiceMode, &b, 1, true);
+    sendChangeMessage();
+}
+
+void S5Processor::setPatchOutput (int patch, int value)
+{
+    if (patch == curPatch.load())
+    {
+        setValue (paramIndex ("p_outAssign"), value);
+        return;
+    }
+    if (! isPatchKnown (patch))
+        return;
+    const uint8_t b = (uint8_t) juce::jlimit (0, 8, value);
+    {
+        const juce::SpinLock::ScopedLockType lock (memLock);
+        mem[(size_t) (memOffset (false, patch) + 0xf3)] = b;
+    }
+    ++revision;
+    queueBytes (s5::patchAddr (patch), 0xf3, &b, 1, true);
+    sendChangeMessage();
+}
+
 // MIDI thread (or a file): DT1 data into the image. Addresses outside patches/tones/function/MIDI are ignored.
 bool S5Processor::storeIncoming (const s5::Parsed& p)
 {
@@ -561,14 +610,24 @@ void S5Processor::setMidiOutputForTest (std::function<void (const juce::MidiMess
 //==============================================================================
 // Sending
 
+// The only function bytes the editor writes: voice mode, part channels, part patches, part levels.
+bool S5Processor::isPlayPageWrite (const s5::Parsed& p)
+{
+    if (p.cmd != s5::DT1 || p.address < s5::functionBase || p.address >= s5::functionBase + s5::functionSpan || p.nibbles.empty())
+        return false;
+    const int first = (int) (p.address - s5::functionBase) / 2, last = first + (int) p.nibbles.size() / 2 - 1;
+    auto inside = [&] (int a, int b) { return first >= a && last <= b; };
+    return inside (s5::fnVoiceMode, s5::fnMultiPatch + 7) || inside (s5::fnMultiLevel, s5::fnMultiLevel + 7);
+}
+
 void S5Processor::sendNow (const s5::Bytes& b)
 {
     // Last line of defence: data never goes to function, MIDI, the remote switches or the wave memory.
     if (auto p = s5::parse (b.data(), b.size()))
         if ((p->cmd == s5::DT1 || p->cmd == s5::DAT || p->cmd == s5::WSD) && p->address >= s5::functionBase
-            && ! (p->address >= s5::toneBase && p->address < s5::swBase))
+            && ! (p->address >= s5::toneBase && p->address < s5::swBase) && ! isPlayPageWrite (*p))
         {
-            status ("Blocked: the editor does not write function, MIDI or wave data");
+            status ("Blocked: the editor does not write MIDI settings, wave data or other function data");
             return;
         }
     const juce::MidiMessage m (b.data(), (int) b.size());
