@@ -115,6 +115,11 @@ public:
     void setPoints (int start, int loop, int end);
     static int loopLengthFor (int loop, int end) { return end - loop; }
     static bool isPlayPageWrite (const s5::Parsed&);
+    // Virtual front panel (remote keys, as found by audiocontrol.org on the S-330): DT1 of two raw bytes
+    // [category, code] at 00 04 00 00. INC/DEC are a press and a release 50 ms apart.
+    enum PanelKey { keyRight, keyLeft, keyUp, keyDown, keyMode, keyMenu, keySub, keyCom, keyExecute, keyInc, keyDec };
+    void pressPanelKey (PanelKey);
+    static bool isPanelKeyWrite (const s5::Parsed&);
 
     // ---- MIDI ports ---------------------------------------------------------------------------
     void setOutputPort (const juce::String& identifier);
@@ -174,6 +179,7 @@ private:
         Purpose purpose = pNone;
         int expectNibbles = 0;
         double timeoutMs = 0.0;
+        double gapMs = gapAfterDt1Ms;   // silence after this message
     };
     void push (Out);
     void queueBytes (uint32_t blockAddr, int byteOffset, const uint8_t* bytes, int n, bool live);

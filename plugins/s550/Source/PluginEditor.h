@@ -17,7 +17,7 @@ public:
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
 
-    enum Page { tonePage, patchPage, multiPage, libraryPage, monitorPage, wavePage, numPages };
+    enum Page { tonePage, patchPage, multiPage, libraryPage, monitorPage, wavePage, panelPage, numPages };
     void showPage (int);
     S5Processor& proc;
 
@@ -52,6 +52,9 @@ private:
     std::unique_ptr<WaveView> waveView;
     juce::TextButton readWaveBtn { "READ WAVE" }, waveZoomBtn { "ZOOM: LOOP" }, restorePointsBtn { "RESTORE POINTS" };
     juce::TextButton nudgeBtn[4];
+    juce::TextButton panelBtn[11];
+    juce::Label panelHint;
+    bool keyPressed (const juce::KeyPress&) override;
 
     juce::TextButton getBtn { "GET" }, getAllBtn { "GET ALL" }, sendToneBtn { "SEND TONE" }, sendPatchBtn { "SEND PATCH" },
                      loadBtn { "LOAD .SYX" }, saveBtn { "SAVE .SYX" }, setupBtn { "SETUP" };

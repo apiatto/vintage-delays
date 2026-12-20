@@ -6,8 +6,8 @@ const juce::Colour phos (0xff6dff9a), phosDim (0xff2f8f52), phosBg (0xff0a1a10),
 const juce::Colour rackTop (0xff26262a), rackBottom (0xff141416);
 constexpr int W = S5Panel::W, H = S5Panel::H;
 
-const juce::StringArray tabNames { "TONE", "PATCH", "PLAY", "LIBRARY", "MIDI MONITOR", "WAVE" };
-const int tabOrder[] = { 2, 0, 5, 1, 3, 4 };   // PLAY, TONE, WAVE, PATCH, LIBRARY, MIDI MONITOR
+const juce::StringArray tabNames { "TONE", "PATCH", "PLAY", "LIBRARY", "MIDI MONITOR", "WAVE", "PANEL" };
+const int tabOrder[] = { 6, 2, 0, 5, 1, 3, 4 };   // PANEL, PLAY, TONE, WAVE, PATCH, LIBRARY, MIDI MONITOR
 
 juce::Font mono (float h, bool bold = false)
 {
@@ -688,6 +688,7 @@ S5Panel::S5Panel (S5Processor& p) : proc (p)
     lnf.setColour (juce::TextEditor::outlineColourId, phosLine);
     lnf.setColour (juce::TextEditor::focusedOutlineColourId, phos);
     setLookAndFeel (&lnf);
+    setWantsKeyboardFocus (true);
 
     for (auto* b : { &getBtn, &getAllBtn, &sendToneBtn, &sendPatchBtn, &loadBtn, &saveBtn, &setupBtn })
         addAndMakeVisible (b);
@@ -819,6 +820,29 @@ S5Panel::S5Panel (S5Processor& p) : proc (p)
     restorePointsBtn.setColour (juce::TextButton::buttonColourId, phosBg);
     restorePointsBtn.setColour (juce::TextButton::textColourOffId, phosBright);
     restorePointsBtn.onClick = [this] { waveView->restore(); };
+    {
+        // Same order as S5Processor::PanelKey.
+        const char* names[] = { "RIGHT  >", "<  LEFT", "UP", "DOWN", "MODE", "MENU", "SUB MENU", "COMMAND", "EXECUTE", "INC  +", "DEC  -" };
+        for (int i = 0; i < 11; ++i)
+        {
+            auto& b = panelBtn[i];
+            b.setButtonText (names[i]);
+            b.setColour (juce::TextButton::buttonColourId, i == S5Processor::keyExecute ? juce::Colour (0xff4a1010) : phosBg);
+            b.setColour (juce::TextButton::textColourOffId, i == S5Processor::keyExecute ? juce::Colour (0xffff8080) : phosBright);
+            b.onClick = [this, i] { proc.pressPanelKey ((S5Processor::PanelKey) i); };
+            addChildComponent (b);
+        }
+        panelHint.setFont (mono (13.0f));
+        panelHint.setColour (juce::Label::textColourId, phos);
+        panelHint.setJustificationType (juce::Justification::topLeft);
+        panelHint.setText ("The keys of the S-550 front panel, sent over MIDI: watch the S-550 monitor.\n"
+                           "Keyboard: arrows move the cursor, + and - are INC and DEC (click the panel first).\n"
+                           "EXECUTE confirms what the S-550 screen asks, disk operations included: read the screen first.\n"
+                           "Changes made this way are on the unit only: press GET to bring them into the editor.\n"
+                           "Not on the sampling screen (it does not take remote keys).",
+                           juce::dontSendNotification);
+        addChildComponent (panelHint);
+    }
     addChildComponent (restorePointsBtn);
     waveZoomBtn.onClick = [this]
     {
@@ -884,6 +908,11 @@ void S5Panel::showPage (int pg)
     for (auto& b : nudgeBtn)
         b.setVisible (pg == wavePage);
     restorePointsBtn.setVisible (pg == wavePage);
+    for (auto& b : panelBtn)
+        b.setVisible (pg == panelPage);
+    panelHint.setVisible (pg == panelPage);
+    if (pg == panelPage)
+        grabKeyboardFocus();
     waveZoomBtn.setVisible (pg == wavePage);
     resized();
     repaint();
@@ -999,6 +1028,24 @@ void S5Panel::resized()
         w.removeFromTop (8);
         waveView->setBounds (w);
     }
+    {
+        // PANEL page: MODE/MENU/SUB/COM on the left, the cursor cross in the middle, DEC/INC and EXECUTE on the right.
+        const auto a = inner;
+        const int bw = 150, bh = 56, cx = a.getX() + 560, cy = a.getY() + 130;
+        auto at = [&] (int k, int x, int y) { panelBtn[k].setBounds (x, y, bw, bh); };
+        at (S5Processor::keyMode, a.getX(), a.getY() + 40);
+        at (S5Processor::keyMenu, a.getX() + bw + 16, a.getY() + 40);
+        at (S5Processor::keySub, a.getX(), a.getY() + 40 + bh + 16);
+        at (S5Processor::keyCom, a.getX() + bw + 16, a.getY() + 40 + bh + 16);
+        at (S5Processor::keyUp, cx - bw / 2, cy - bh - 12);
+        at (S5Processor::keyDown, cx - bw / 2, cy + bh + 12);
+        at (S5Processor::keyLeft, cx - bw - bw / 2 - 12, cy);
+        at (S5Processor::keyRight, cx + bw / 2 + 12, cy);
+        at (S5Processor::keyDec, a.getRight() - 2 * bw - 16, a.getY() + 40);
+        at (S5Processor::keyInc, a.getRight() - bw, a.getY() + 40);
+        at (S5Processor::keyExecute, a.getRight() - bw, a.getY() + 40 + bh + 60);
+        panelHint.setBounds (a.getX(), a.getY() + 360, a.getWidth(), 140);
+    }
 }
 
 void S5Panel::paint (juce::Graphics& g)
@@ -1030,7 +1077,7 @@ void S5Panel::paint (juce::Graphics& g)
     g.drawRect (vfd, 2);
     g.setColour (juce::Colour (0xff5cf0c0));
     g.setFont (mono (14.0f));
-    const auto pageName = juce::StringArray { "Tone PRM", "Patch PRM", "PLAY", "Library", "MIDI monitor", "Wave" }[page];
+    const auto pageName = juce::StringArray { "Tone PRM", "Patch PRM", "PLAY", "Library", "MIDI monitor", "Wave", "Panel" }[page];
     g.drawText ("EDIT  " + pageName + "   T " + toneLabel (proc, proc.getCurrentTone()) + "   P " + patchLabel (proc, proc.getCurrentPatch()),
                 vfd.reduced (10, 4).removeFromTop (20), juce::Justification::centredLeft, true);
     g.setFont (mono (12.0f));
@@ -1167,6 +1214,19 @@ void S5Panel::refresh()
     keyMap->repaint();
     library->repaint();
     multiView->repaint();
+}
+
+bool S5Panel::keyPressed (const juce::KeyPress& k)
+{
+    if (page != panelPage)
+        return false;
+    if (k == juce::KeyPress::leftKey)  { proc.pressPanelKey (S5Processor::keyLeft);  return true; }
+    if (k == juce::KeyPress::rightKey) { proc.pressPanelKey (S5Processor::keyRight); return true; }
+    if (k == juce::KeyPress::upKey)    { proc.pressPanelKey (S5Processor::keyUp);    return true; }
+    if (k == juce::KeyPress::downKey)  { proc.pressPanelKey (S5Processor::keyDown);  return true; }
+    if (k.getTextCharacter() == '+' || k.getTextCharacter() == '=') { proc.pressPanelKey (S5Processor::keyInc); return true; }
+    if (k.getTextCharacter() == '-') { proc.pressPanelKey (S5Processor::keyDec); return true; }
+    return false;
 }
 
 void S5Panel::changeListenerCallback (juce::ChangeBroadcaster*) { refresh(); }

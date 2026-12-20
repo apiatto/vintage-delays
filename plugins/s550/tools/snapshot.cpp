@@ -165,7 +165,7 @@ int main (int argc, char** argv)
 
     std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
     auto* editor = dynamic_cast<S5Editor*> (ed.get());
-    const juce::StringArray pages { "tone", "patch", "play", "library", "monitor", "wave" };
+    const juce::StringArray pages { "tone", "patch", "play", "library", "monitor", "wave", "panel" };
     editor->showPage (juce::jmax (0, pages.indexOf (page)));
     juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
     const auto img = editor->createComponentSnapshot (editor->getLocalBounds(), true, scale);

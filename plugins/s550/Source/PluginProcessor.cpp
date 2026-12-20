@@ -652,6 +652,64 @@ void S5Processor::setMidiOutputForTest (std::function<void (const juce::MidiMess
 //==============================================================================
 // Sending
 
+namespace
+{
+struct KeyBytes { uint8_t cat, code, release; };   // release 0 = a single message
+KeyBytes panelBytes (S5Processor::PanelKey k)
+{
+    switch (k)
+    {
+        case S5Processor::keyRight:   return { 0x01, 0x00, 0 };
+        case S5Processor::keyLeft:    return { 0x01, 0x01, 0 };
+        case S5Processor::keyUp:      return { 0x01, 0x02, 0 };
+        case S5Processor::keyDown:    return { 0x01, 0x03, 0 };
+        case S5Processor::keyMode:    return { 0x01, 0x0b, 0 };
+        case S5Processor::keyMenu:    return { 0x01, 0x0c, 0 };
+        case S5Processor::keySub:     return { 0x01, 0x0d, 0 };
+        case S5Processor::keyCom:     return { 0x01, 0x0e, 0 };
+        case S5Processor::keyExecute: return { 0x01, 0x0f, 0 };
+        case S5Processor::keyInc:     return { 0x09, 0x04, 0x0c };
+        case S5Processor::keyDec:     return { 0x09, 0x05, 0x0d };
+    }
+    return { 0x01, 0x0b, 0 };
+}
+}
+
+void S5Processor::pressPanelKey (PanelKey k)
+{
+    if (! isOutputOpen())
+    {
+        status ("No MIDI output: choose the S-550 port in SETUP");
+        return;
+    }
+    const auto kb = panelBytes (k);
+    auto send = [this] (uint8_t cat, uint8_t code, double gap)
+    {
+        const uint8_t d[2] = { cat, code };
+        Out o;
+        o.msg = s5::dataMessage (deviceId.load(), s5::DT1, s5::swBase, d, 2);
+        o.gapMs = gap;   // key -1: every press is sent, none replaces another
+        push (std::move (o));
+    };
+    if (kb.release != 0)
+    {
+        send (kb.cat, kb.code, 50.0);
+        send (kb.cat, kb.release, gapAfterDt1Ms);
+    }
+    else
+        send (kb.cat, kb.code, gapAfterDt1Ms);
+}
+
+bool S5Processor::isPanelKeyWrite (const s5::Parsed& p)
+{
+    if (p.cmd != s5::DT1 || p.address != s5::swBase || p.nibbles.size() != 2)
+        return false;
+    const uint8_t cat = p.nibbles[0], code = p.nibbles[1];
+    if (cat == 0x01)
+        return code <= 0x03 || (code >= 0x0b && code <= 0x0f);
+    return cat == 0x09 && (code == 0x04 || code == 0x05 || code == 0x0c || code == 0x0d);
+}
+
 // The only function bytes the editor writes: voice mode, part channels, part patches, part levels.
 bool S5Processor::isPlayPageWrite (const s5::Parsed& p)
 {
@@ -667,7 +725,7 @@ void S5Processor::sendNow (const s5::Bytes& b)
     // Last line of defence: data never goes to function, MIDI, the remote switches or the wave memory.
     if (auto p = s5::parse (b.data(), b.size()))
         if ((p->cmd == s5::DT1 || p->cmd == s5::DAT || p->cmd == s5::WSD) && p->address >= s5::functionBase
-            && ! (p->address >= s5::toneBase && p->address < s5::swBase) && ! isPlayPageWrite (*p))
+            && ! (p->address >= s5::toneBase && p->address < s5::swBase) && ! isPlayPageWrite (*p) && ! isPanelKeyWrite (*p))
         {
             status ("Blocked: the editor does not write MIDI settings, wave data or other function data");
             return;
@@ -757,7 +815,7 @@ void S5Processor::senderTick (double t)
     if (o.request)
         receivedNibbles = 0;
     sendNow (o.msg);
-    nextSendMs = t + (double) o.msg.size() * msPerByte + gapAfterDt1Ms;
+    nextSendMs = t + (double) o.msg.size() * msPerByte + o.gapMs;
     if (o.request)
     {
         awaiting = true;

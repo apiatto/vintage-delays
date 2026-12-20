@@ -257,6 +257,42 @@ int main()
         CHECK (s4.sent.empty());
     }
 
+    // Virtual front panel: exact bytes, INC as press + release at least 50 ms apart, quick presses all sent.
+    {
+        sink.sent.clear();
+        proc.pressPanelKey (S5Processor::keyMode);
+        tick (100);
+        const s5::Bytes mode { 0xf0, 0x41, 0x00, 0x1e, 0x12, 0x00, 0x04, 0x00, 0x00, 0x01, 0x0b, 0x70, 0xf7 };
+        CHECK (sink.sent.size() == 1 && sink.sent[0] == mode);
+        sink.sent.clear();
+        proc.pressPanelKey (S5Processor::keyInc);
+        double tPress = -1, tRelease = -1;
+        for (double e = t + 300; t < e; t += 1.0)
+        {
+            const size_t before = sink.sent.size();
+            proc.setNowForTest (t);
+            proc.runSenderTick (t);
+            if (sink.sent.size() > before)
+                (tPress < 0 ? tPress : tRelease) = t;
+        }
+        CHECK (sink.sent.size() == 2);
+        if (sink.sent.size() == 2)
+        {
+            CHECK (sink.sent[0][9] == 0x09 && sink.sent[0][10] == 0x04 && sink.sent[1][9] == 0x09 && sink.sent[1][10] == 0x0c);
+            CHECK (tRelease - tPress >= 50.0);
+        }
+        sink.sent.clear();
+        for (int i = 0; i < 3; ++i)
+            proc.pressPanelKey (S5Processor::keyDown);
+        tick (300);
+        CHECK (sink.sent.size() == 3);
+        auto parsed = [] (const s5::Bytes& b) { return *s5::parse (b.data(), b.size()); };
+        const uint8_t bad[2] = { 0x01, 0x10 }, bad3[3] = { 0x01, 0x0b, 0x00 };
+        CHECK (! S5Processor::isPanelKeyWrite (parsed (s5::dataMessage (0, s5::DT1, s5::swBase, bad, 2))));
+        CHECK (! S5Processor::isPanelKeyWrite (parsed (s5::dataMessage (0, s5::DT1, s5::swBase, bad3, 3))));
+        CHECK (S5Processor::isPanelKeyWrite (parsed (mode)));
+    }
+
     // READ WAVE: tone 0 (wave A, segment 1, one segment) -> one RQ1 of a segment, samples decoded.
     {
         sink.sent.clear();
