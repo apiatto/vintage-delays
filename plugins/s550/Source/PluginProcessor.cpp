@@ -1,0 +1,936 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+
+namespace
+{
+constexpr int senderIntervalMs = 2;
+
+namespace StateIDs
+{
+const juce::Identifier mem { "memory" }, known { "known" }, tone { "currentTone" }, patch { "currentPatch" };
+}
+
+juce::String findDevice (const juce::Array<juce::MidiDeviceInfo>& devices, const juce::String& id, const juce::String& name)
+{
+    for (const auto& d : devices)
+        if (id.isNotEmpty() && d.identifier == id)
+            return d.identifier;
+    for (const auto& d : devices)
+        if (name.isNotEmpty() && d.name == name)
+            return d.identifier;
+    if (id.isEmpty() && name.isEmpty())
+        for (const auto& d : devices)
+            if (d.name.toLowerCase().contains ("s-550") || d.name.toLowerCase().contains ("s550"))
+                return d.identifier;
+    return {};
+}
+
+juce::String toHex (const uint8_t* d, size_t n) { return juce::String::toHexString (d, (int) n, 0); }
+
+juce::File& dataFolderOverride()
+{
+    static juce::File f;
+    return f;
+}
+
+std::vector<juce::MemoryBlock> splitSysex (const juce::MemoryBlock& data)
+{
+    std::vector<juce::MemoryBlock> out;
+    const auto* d = static_cast<const uint8_t*> (data.getData());
+    int start = -1;
+    for (int i = 0; i < (int) data.getSize(); ++i)
+    {
+        if (d[i] == 0xf0)
+            start = i;
+        else if (d[i] == 0xf7 && start >= 0)
+        {
+            out.emplace_back (d + start, (size_t) (i - start + 1));
+            start = -1;
+        }
+    }
+    return out;
+}
+
+bool excluded (const s5::Param& p, bool tone)
+{
+    const juce::String id (p.id);
+    if (p.size != 1)
+        return true;   // sample points: shown, edited in the wave page later
+    if (tone)
+        return id.startsWith ("rec") || id.startsWith ("zoom") || id == "copySource" || id == "envZoom";
+    return id == "copySource";
+}
+} // namespace
+
+//==============================================================================
+
+const std::vector<S5Processor::Def>& S5Processor::defs()
+{
+    static const std::vector<Def> d = []
+    {
+        std::vector<Def> v;
+        for (const auto& p : s5::toneParams())
+            if (! excluded (p, true))
+                v.push_back ({ true, &p, "t_" + juce::String (p.id) });
+        for (const auto& p : s5::patchParams())
+            if (! excluded (p, false))
+                v.push_back ({ false, &p, "p_" + juce::String (p.id) });
+        return v;
+    }();
+    return d;
+}
+
+S5Processor::S5Processor()
+    : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+      apvts (*this, nullptr, "S550Editor", createLayout()),
+      mem ((size_t) memBytes, 0)
+{
+    const auto& ds = defs();
+    dirty.reset (new std::atomic<bool>[ds.size()]);
+    for (size_t i = 0; i < ds.size(); ++i)
+    {
+        dirty[i] = false;
+        values.push_back (apvts.getRawParameterValue (ds[i].id));
+        apvts.addParameterListener (ds[i].id, this);
+        mirror.push_back (juce::roundToInt (values.back()->load()));
+    }
+    for (auto& k : known)
+        k = false;
+
+    juce::PropertiesFile::Options options;
+    options.applicationName = "S-550 Editor";
+    options.folderName = "Slopebox Audio";
+    options.filenameSuffix = ".settings";
+    options.osxLibrarySubFolder = "Application Support";
+    appProperties.setStorageParameters (options);
+    deviceId = juce::jlimit (0, 15, appProperties.getUserSettings()->getIntValue ("deviceId", 0));
+
+    applyCurrent();
+    openPortsFromState();
+    juce::Timer::startTimerHz (30);
+    juce::HighResolutionTimer::startTimer (senderIntervalMs);
+}
+
+S5Processor::~S5Processor()
+{
+    juce::HighResolutionTimer::stopTimer();
+    juce::Timer::stopTimer();
+    for (const auto& d : defs())
+        apvts.removeParameterListener (d.id, this);
+    if (midiIn != nullptr)
+        midiIn->stop();
+    const juce::SpinLock::ScopedLockType lock (portLock);
+    midiIn.reset();
+    midiOut.reset();
+}
+
+juce::AudioProcessorValueTreeState::ParameterLayout S5Processor::createLayout()
+{
+    using namespace juce;
+    AudioProcessorValueTreeState::ParameterLayout layout;
+    for (size_t i = 0; i < defs().size(); ++i)
+    {
+        const auto& d = defs()[i];
+        const int idx = (int) i;
+        const String name = String (d.tone ? "Tone " : "Patch ") + d.p->name;
+        const int def = juce::jlimit (d.p->min, d.p->max, 0);
+        layout.add (std::make_unique<AudioParameterInt> (ParameterID { d.id, 1 }, name, d.p->min, d.p->max, def,
+            AudioParameterIntAttributes().withStringFromValueFunction ([idx] (int v, int) { return valueText (idx, v); })));
+    }
+    return layout;
+}
+
+bool S5Processor::isBusesLayoutSupported (const BusesLayout& layouts) const
+{
+    const auto out = layouts.getMainOutputChannelSet();
+    return out == juce::AudioChannelSet::stereo() || out == juce::AudioChannelSet::mono();
+}
+
+void S5Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+{
+    // No audio and no MIDI from here: the S-550 comes back through the audio interface.
+    buffer.clear();
+    midi.clear();
+}
+
+double S5Processor::now() const { return testNowMs >= 0.0 ? testNowMs : juce::Time::getMillisecondCounterHiRes(); }
+
+int S5Processor::paramIndex (const juce::String& id)
+{
+    const auto& ds = defs();
+    for (size_t i = 0; i < ds.size(); ++i)
+        if (ds[i].id == id)
+            return (int) i;
+    return -1;
+}
+
+int S5Processor::getValue (int idx) const
+{
+    if (idx < 0 || idx >= (int) values.size())
+        return 0;
+    return juce::roundToInt (values[(size_t) idx]->load());
+}
+
+void S5Processor::setValue (int idx, int v)
+{
+    if (idx < 0 || idx >= (int) values.size())
+        return;
+    const auto& d = defs()[(size_t) idx];
+    if (auto* p = apvts.getParameter (d.id))
+        p->setValueNotifyingHost (p->convertTo0to1 ((float) juce::jlimit (d.p->min, d.p->max, v)));
+}
+
+juce::String S5Processor::valueText (int idx, int v)
+{
+    if (idx < 0 || idx >= (int) defs().size())
+        return {};
+    const auto& p = *defs()[(size_t) idx].p;
+    if (p.kind == s5::Kind::list && p.items != nullptr && v >= p.min && v <= p.max)
+        return p.items[v - p.min];
+    if (p.kind == s5::Kind::note)
+    {
+        static const char* names[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+        return juce::String (names[v % 12]) + juce::String (v / 12 - 1) + " (" + juce::String (v) + ")";
+    }
+    if (p.kind == s5::Kind::signedNumber && v > 0)
+        return "+" + juce::String (v);
+    return juce::String (v);
+}
+
+uint8_t S5Processor::encode (const s5::Param& p, int v)
+{
+    v = juce::jlimit (p.min, p.max, v);
+    return (uint8_t) (p.kind == s5::Kind::signedNumber ? (uint8_t) (int8_t) v : v);
+}
+
+int S5Processor::decode (const s5::Param& p, uint8_t b)
+{
+    const int v = p.kind == s5::Kind::signedNumber ? (int) (int8_t) b : (int) b;
+    return juce::jlimit (p.min, p.max, v);
+}
+
+// Any thread, the audio thread included (automation): only marks the value.
+void S5Processor::parameterChanged (const juce::String& id, float)
+{
+    const int idx = paramIndex (id);
+    if (idx < 0)
+        return;
+    dirty[(size_t) idx] = true;
+    anyDirty = true;
+}
+
+// Sender thread: the changed values into the image, and out to the unit.
+void S5Processor::processDirty()
+{
+    const auto& ds = defs();
+    for (size_t i = 0; i < ds.size(); ++i)
+    {
+        if (! dirty[i].exchange (false))
+            continue;
+        const int v = juce::roundToInt (values[i]->load());
+        if (mirror[i] == v)
+            continue;
+        mirror[i] = v;
+        const auto& d = ds[i];
+        const int index = d.tone ? curTone.load() : curPatch.load();
+        const uint8_t b = encode (*d.p, v);
+        {
+            const juce::SpinLock::ScopedLockType lock (memLock);
+            mem[(size_t) (memOffset (d.tone, index) + d.p->offset)] = b;
+        }
+        ++revision;
+        queueBytes (d.tone ? s5::toneAddr (index) : s5::patchAddr (index), d.p->offset, &b, 1, true);
+    }
+}
+
+// Writes the image of the current tone and patch into the parameters without sending anything back.
+void S5Processor::applyCurrent()
+{
+    const auto& ds = defs();
+    std::vector<int> v (ds.size());
+    {
+        const juce::SpinLock::ScopedLockType lock (memLock);
+        for (size_t i = 0; i < ds.size(); ++i)
+        {
+            const auto& d = ds[i];
+            const int at = memOffset (d.tone, d.tone ? curTone.load() : curPatch.load()) + d.p->offset;
+            mirror[i] = v[i] = decode (*d.p, mem[(size_t) at]);
+        }
+    }
+    for (size_t i = 0; i < ds.size(); ++i)
+        if (auto* p = apvts.getParameter (ds[i].id))
+            if (juce::roundToInt (values[i]->load()) != v[i])
+                p->setValueNotifyingHost (p->convertTo0to1 ((float) v[i]));
+    // What the host sent back as "changed" is the image itself: nothing to send.
+    for (size_t i = 0; i < ds.size(); ++i)
+        dirty[i] = false;
+    appliedRevision = revision.load();
+    sendChangeMessage();
+}
+
+//==============================================================================
+// Memory
+
+std::vector<uint8_t> S5Processor::getPatch (int n) const
+{
+    const juce::SpinLock::ScopedLockType lock (memLock);
+    const auto at = mem.begin() + memOffset (false, n);
+    return { at, at + s5::patchBytes };
+}
+
+std::vector<uint8_t> S5Processor::getTone (int n) const
+{
+    const juce::SpinLock::ScopedLockType lock (memLock);
+    const auto at = mem.begin() + memOffset (true, n);
+    return { at, at + s5::toneBytes };
+}
+
+std::vector<uint8_t> S5Processor::getFunction() const
+{
+    const juce::SpinLock::ScopedLockType lock (memLock);
+    return { mem.begin() + functionAt, mem.begin() + functionAt + s5::functionBytes };
+}
+
+std::vector<uint8_t> S5Processor::getMidi() const
+{
+    const juce::SpinLock::ScopedLockType lock (memLock);
+    return { mem.begin() + midiAt, mem.begin() + midiAt + s5::midiBytes };
+}
+
+juce::String S5Processor::patchName (int n) const
+{
+    const auto p = getPatch (n);
+    return juce::String (s5::readText (p.data(), 0, s5::patchNameLen)).trimEnd();
+}
+
+juce::String S5Processor::toneName (int n) const
+{
+    const auto t = getTone (n);
+    return juce::String (s5::readText (t.data(), 0, s5::toneNameLen)).trimEnd();
+}
+
+void S5Processor::selectTone (int n)
+{
+    n = juce::jlimit (0, s5::numTones - 1, n);
+    curTone = n;
+    applyCurrent();
+    if (! isToneKnown (n) && isOutputOpen())
+        queueRequest (s5::toneAddr (n), s5::toneSpan, pTone);
+}
+
+void S5Processor::selectPatch (int n)
+{
+    n = juce::jlimit (0, s5::numPatches - 1, n);
+    curPatch = n;
+    applyCurrent();
+    if (! isPatchKnown (n) && isOutputOpen())
+        queueRequest (s5::patchAddr (n), s5::patchSpan, pPatch);
+}
+
+void S5Processor::setToneName (const juce::String& s)
+{
+    uint8_t b[s5::toneNameLen];
+    for (int i = 0; i < s5::toneNameLen; ++i)
+        b[i] = (uint8_t) (i < s.length() && s[i] >= 32 && s[i] < 127 ? s[i] : ' ');
+    const int n = curTone.load();
+    {
+        const juce::SpinLock::ScopedLockType lock (memLock);
+        std::copy (b, b + s5::toneNameLen, mem.begin() + memOffset (true, n));
+    }
+    ++revision;
+    queueBytes (s5::toneAddr (n), 0, b, s5::toneNameLen, true);
+    sendChangeMessage();
+}
+
+void S5Processor::setPatchName (const juce::String& s)
+{
+    uint8_t b[s5::patchNameLen];
+    for (int i = 0; i < s5::patchNameLen; ++i)
+        b[i] = (uint8_t) (i < s.length() && s[i] >= 32 && s[i] < 127 ? s[i] : ' ');
+    const int n = curPatch.load();
+    {
+        const juce::SpinLock::ScopedLockType lock (memLock);
+        std::copy (b, b + s5::patchNameLen, mem.begin() + memOffset (false, n));
+    }
+    ++revision;
+    queueBytes (s5::patchAddr (n), 0, b, s5::patchNameLen, true);
+    sendChangeMessage();
+}
+
+void S5Processor::setKey (int row, int key, int tone) { setKeys (row, key, key, tone); }
+
+void S5Processor::setKeys (int row, int fromKey, int toKey, int tone)
+{
+    if (fromKey > toKey)
+        std::swap (fromKey, toKey);
+    fromKey = juce::jlimit (0, s5::numKeys - 1, fromKey);
+    toKey = juce::jlimit (0, s5::numKeys - 1, toKey);
+    const int n = curPatch.load();
+    const int first = (row == 0 ? s5::patchKey1 : s5::patchKey2) + fromKey;
+    const int count = toKey - fromKey + 1;
+    std::vector<uint8_t> b ((size_t) count, (uint8_t) juce::jlimit (0, s5::numTones - 1, tone));
+    {
+        const juce::SpinLock::ScopedLockType lock (memLock);
+        std::copy (b.begin(), b.end(), mem.begin() + memOffset (false, n) + first);
+    }
+    ++revision;
+    queueBytes (s5::patchAddr (n), first, b.data(), count, true);
+    sendChangeMessage();
+}
+
+// MIDI thread (or a file): DT1 data into the image. Addresses outside patches/tones/function/MIDI are ignored.
+bool S5Processor::storeIncoming (const s5::Parsed& p)
+{
+    if ((p.address & 1) != 0 || p.nibbles.size() < 2)
+        return false;
+    bool any = false, current = false;
+    {
+        const juce::SpinLock::ScopedLockType lock (memLock);
+        for (size_t i = 0; i + 1 < p.nibbles.size(); i += 2)
+        {
+            const auto loc = s5::locate (p.address + (uint32_t) i);
+            int at = -1, k = -1;
+            switch (loc.area)
+            {
+                case s5::Area::patch:
+                    if (loc.index < s5::numPatches) { at = memOffset (false, loc.index) + loc.byteOffset; k = loc.index; current |= loc.index == curPatch.load(); }
+                    break;
+                case s5::Area::tone:
+                    at = memOffset (true, loc.index) + loc.byteOffset; k = s5::numPatches + loc.index; current |= loc.index == curTone.load();
+                    break;
+                case s5::Area::function: at = functionAt + loc.byteOffset; k = s5::numPatches + s5::numTones; break;
+                case s5::Area::midi:     at = midiAt + loc.byteOffset;     k = s5::numPatches + s5::numTones + 1; break;
+                case s5::Area::none: case s5::Area::sw: case s5::Area::wave: break;
+            }
+            if (at < 0 || at >= memBytes)
+                continue;
+            mem[(size_t) at] = (uint8_t) (((p.nibbles[i] & 0x0f) << 4) | (p.nibbles[i + 1] & 0x0f));
+            known[(size_t) k] = true;
+            any = true;
+        }
+    }
+    if (any)
+    {
+        ++revision;
+        if (current)
+            currentTouched = true;
+    }
+    return any;
+}
+
+//==============================================================================
+// Ports and settings
+
+void S5Processor::setOutputPort (const juce::String& identifier)
+{
+    std::unique_ptr<juce::MidiOutput> port;
+    juce::String name;
+    if (identifier.isNotEmpty())
+        if ((port = juce::MidiOutput::openDevice (identifier)) != nullptr)
+            name = port->getName();
+    {
+        const juce::SpinLock::ScopedLockType lock (portLock);
+        std::swap (midiOut, port);
+    }
+    outPortId = identifier;
+    outPortName = name;
+    rememberSettings();
+    sendChangeMessage();
+}
+
+void S5Processor::setInputPort (const juce::String& identifier)
+{
+    if (midiIn != nullptr)
+        midiIn->stop();
+    {
+        const juce::SpinLock::ScopedLockType lock (portLock);
+        midiIn.reset();
+    }
+    juce::String name;
+    if (identifier.isNotEmpty())
+        if (auto port = juce::MidiInput::openDevice (identifier, this))
+        {
+            name = port->getName();
+            port->start();
+            const juce::SpinLock::ScopedLockType lock (portLock);
+            midiIn = std::move (port);
+        }
+    inPortId = identifier;
+    inPortName = name;
+    rememberSettings();
+    sendChangeMessage();
+}
+
+bool S5Processor::isOutputOpen() const { return midiOut != nullptr || testSink != nullptr; }
+bool S5Processor::isInputOpen() const { return midiIn != nullptr || testSink != nullptr; }
+
+// Under a plug-in validator no port is ever opened: it moves every parameter.
+bool S5Processor::isHostedByValidator()
+{
+    const auto host = juce::File::getSpecialLocation (juce::File::hostApplicationPath).getFileName().toLowerCase();
+    return host.contains ("auval") || host.contains ("pluginval") || host.contains ("_test") || host.contains ("_snapshot");
+}
+
+void S5Processor::openPortsFromState()
+{
+    if (isHostedByValidator())
+        return;
+    auto* s = appProperties.getUserSettings();
+    setOutputPort (findDevice (juce::MidiOutput::getAvailableDevices(), s->getValue ("outPort"), s->getValue ("outPortName")));
+    setInputPort (findDevice (juce::MidiInput::getAvailableDevices(), s->getValue ("inPort"), s->getValue ("inPortName")));
+}
+
+void S5Processor::rememberSettings()
+{
+    if (isHostedByValidator())
+        return;
+    auto* s = appProperties.getUserSettings();
+    s->setValue ("outPort", outPortId);
+    s->setValue ("outPortName", outPortName);
+    s->setValue ("inPort", inPortId);
+    s->setValue ("inPortName", inPortName);
+    s->setValue ("deviceId", deviceId.load());
+    s->saveIfNeeded();
+}
+
+void S5Processor::setDeviceId (int d) { deviceId = juce::jlimit (0, 15, d); rememberSettings(); sendChangeMessage(); }
+
+void S5Processor::setMidiOutputForTest (std::function<void (const juce::MidiMessage&)> sink)
+{
+    const juce::SpinLock::ScopedLockType lock (portLock);
+    testSink = std::move (sink);
+}
+
+//==============================================================================
+// Sending
+
+void S5Processor::sendNow (const s5::Bytes& b)
+{
+    // Last line of defence: data never goes to function, MIDI, the remote switches or the wave memory.
+    if (auto p = s5::parse (b.data(), b.size()))
+        if ((p->cmd == s5::DT1 || p->cmd == s5::DAT || p->cmd == s5::WSD) && p->address >= s5::functionBase
+            && ! (p->address >= s5::toneBase && p->address < s5::swBase))
+        {
+            status ("Blocked: the editor does not write function, MIDI or wave data");
+            return;
+        }
+    const juce::MidiMessage m (b.data(), (int) b.size());
+    {
+        const juce::SpinLock::ScopedLockType lock (portLock);
+        if (testSink != nullptr)
+            testSink (m);
+        else if (midiOut != nullptr)
+            midiOut->sendMessageNow (m);
+        else
+            return;
+    }
+    midiOutActivity = true;
+    monitor (true, b.data(), (int) b.size());
+}
+
+void S5Processor::push (Out o)
+{
+    const juce::ScopedLock sl (queueLock);
+    if (! o.request && o.key >= 0)
+        for (auto& q : outQueue)
+            if (! q.request && q.key == o.key)
+            {
+                q.msg = std::move (o.msg);   // a newer value of something still waiting
+                return;
+            }
+    outQueue.push_back (std::move (o));
+}
+
+void S5Processor::queueBytes (uint32_t blockAddr, int byteOffset, const uint8_t* bytes, int n, bool live)
+{
+    if (! isOutputOpen())
+        return;
+    const uint32_t a = blockAddr + (uint32_t) (2 * byteOffset);
+    auto msgs = s5::dt1Block (deviceId.load(), a, bytes, (size_t) n, (size_t) dt1Nibbles);
+    for (size_t i = 0; i < msgs.size(); ++i)
+    {
+        Out o;
+        o.msg = std::move (msgs[i]);
+        // A live change is keyed by its address and length: a newer one replaces it while it waits.
+        o.key = live ? ((int64_t) (a + (uint32_t) i * dt1Nibbles) << 16) | (int64_t) n : -1;
+        push (std::move (o));
+    }
+}
+
+void S5Processor::queueRequest (uint32_t a, uint32_t size, Purpose purpose)
+{
+    Out o;
+    o.request = true;
+    o.msg = s5::rq1 (deviceId.load(), a, size);
+    o.purpose = purpose;
+    o.expectNibbles = (int) size;
+    // The answer: 139 bytes for every 128 nibbles, at MIDI speed, plus a margin.
+    o.timeoutMs = 1500.0 + (double) size * (139.0 / 128.0) * msPerByte * 1.5;
+    busy = true;
+    push (std::move (o));
+}
+
+void S5Processor::senderTick (double t)
+{
+    if (anyDirty.exchange (false))
+        processDirty();
+
+    const juce::ScopedLock sl (queueLock);
+    if (awaiting)
+    {
+        const int got = receivedNibbles.load();
+        if (got >= awaitingFor.expectNibbles)
+            finish (true);
+        else if (got > 0 && t - lastInMs.load() > answerIdleMs)
+            finish (false);   // the unit stopped before the end
+        else if (t >= awaitUntilMs)
+            finish (false);
+        else
+            return;
+    }
+    if (t < nextSendMs || t - lastInMs.load() < quietAfterInputMs || outQueue.empty())
+        return;
+
+    Out o = std::move (outQueue.front());
+    outQueue.pop_front();
+    if (o.request)
+        receivedNibbles = 0;
+    sendNow (o.msg);
+    nextSendMs = t + (double) o.msg.size() * msPerByte + gapAfterDt1Ms;
+    if (o.request)
+    {
+        awaiting = true;
+        awaitStartMs = t;
+        awaitUntilMs = nextSendMs + o.timeoutMs;
+        awaitingFor = std::move (o);
+    }
+}
+
+// queueLock held.
+void S5Processor::finish (bool ok)
+{
+    if (! awaiting)
+        return;
+    awaiting = false;
+    finishedList.emplace_back (awaitingFor.purpose, ok);
+    awaitingFor = {};
+    nextSendMs = juce::jmax (nextSendMs, now() + gapAfterDt1Ms);
+    busy = std::any_of (outQueue.begin(), outQueue.end(), [] (const Out& q) { return q.request; });
+}
+
+//==============================================================================
+// Actions
+
+void S5Processor::requestCurrent()
+{
+    if (! isOutputOpen())
+    {
+        status ("No MIDI output: choose the S-550 port in SETUP");
+        return;
+    }
+    queueRequest (s5::toneAddr (curTone.load()), s5::toneSpan, pTone);
+    queueRequest (s5::patchAddr (curPatch.load()), s5::patchSpan, pPatch);
+    status ("GET: reading tone " + juce::String (s5::toneName (curTone.load())) + " and patch "
+            + juce::String (s5::patchName (curPatch.load())) + "...");
+}
+
+void S5Processor::requestAll()
+{
+    if (! isOutputOpen())
+    {
+        status ("No MIDI output: choose the S-550 port in SETUP");
+        return;
+    }
+    queueRequest (s5::functionBase, s5::functionSpan, pFunction);
+    queueRequest (s5::midiBase, s5::midiSpan, pMidi);
+    queueRequest (s5::patchBase, (uint32_t) s5::numPatches * s5::patchSpan, pAllPatches);
+    queueRequest (s5::toneBase, (uint32_t) s5::numTones * s5::toneSpan, pAllTones);
+    backupAfterAll = true;
+    status ("GET ALL: reading function, MIDI, 32 patches and 64 tones (about 25 s)...");
+}
+
+void S5Processor::sendTone()
+{
+    if (! isOutputOpen())
+    {
+        status ("No MIDI output: choose the S-550 port in SETUP");
+        return;
+    }
+    const int n = curTone.load();
+    const auto t = getTone (n);
+    queueBytes (s5::toneAddr (n), 0, t.data(), s5::toneBytes, false);
+    status ("SEND: tone " + juce::String (s5::toneName (n)) + " \"" + toneName (n) + "\" into the S-550 RAM (the floppy does not change)");
+}
+
+void S5Processor::sendPatch()
+{
+    if (! isOutputOpen())
+    {
+        status ("No MIDI output: choose the S-550 port in SETUP");
+        return;
+    }
+    const int n = curPatch.load();
+    const auto p = getPatch (n);
+    queueBytes (s5::patchAddr (n), 0, p.data(), s5::patchBytes, false);
+    status ("SEND: patch " + juce::String (s5::patchName (n)) + " \"" + patchName (n) + "\" into the S-550 RAM (the floppy does not change)");
+}
+
+std::vector<s5::Bytes> S5Processor::sceneMessages (bool patches, bool tones, bool fnMidi, int onlyTone, int onlyPatch) const
+{
+    std::vector<s5::Bytes> out;
+    const int dev = deviceId.load();
+    auto add = [&] (uint32_t a, const std::vector<uint8_t>& b)
+    {
+        for (auto& m : s5::dt1Block (dev, a, b.data(), b.size(), (size_t) dt1Nibbles))
+            out.push_back (std::move (m));
+    };
+    if (fnMidi && isFunctionKnown()) add (s5::functionBase, getFunction());
+    if (fnMidi && isMidiKnown()) add (s5::midiBase, getMidi());
+    for (int n = 0; n < s5::numPatches; ++n)
+        if ((patches && isPatchKnown (n)) || n == onlyPatch)
+            add (s5::patchAddr (n), getPatch (n));
+    for (int n = 0; n < s5::numTones; ++n)
+        if ((tones && isToneKnown (n)) || n == onlyTone)
+            add (s5::toneAddr (n), getTone (n));
+    return out;
+}
+
+bool S5Processor::writeMessages (const juce::File& f, const std::vector<s5::Bytes>& msgs) const
+{
+    if (msgs.empty())
+        return false;
+    juce::MemoryBlock data;
+    for (const auto& m : msgs)
+        data.append (m.data(), m.size());
+    f.getParentDirectory().createDirectory();
+    return f.replaceWithData (data.getData(), data.getSize());
+}
+
+bool S5Processor::saveSceneFile (const juce::File& f) const { return writeMessages (f, sceneMessages (true, true, true)); }
+bool S5Processor::saveToneFile (const juce::File& f) const { return writeMessages (f, sceneMessages (false, false, false, curTone.load(), -1)); }
+bool S5Processor::savePatchFile (const juce::File& f) const { return writeMessages (f, sceneMessages (false, false, false, -1, curPatch.load())); }
+
+void S5Processor::saveBackup (const juce::String& prefix)
+{
+    const auto f = getDataFolder().getChildFile ("Backups")
+                       .getChildFile (prefix + "-" + juce::Time::getCurrentTime().formatted ("%Y-%m-%d_%H-%M-%S") + ".syx");
+    if (writeMessages (f, sceneMessages (true, true, true)))
+        status ("Saved " + f.getFileName());
+}
+
+// A .syx of DT1 messages (a scene, a backup, one tone, one patch). Patches and tones go into the image at their own
+// numbers; function and MIDI data in the file are not used (the editor never writes them to the unit).
+bool S5Processor::loadFile (const juce::File& f, bool sendToUnit)
+{
+    juce::MemoryBlock data;
+    if (! f.loadFileAsData (data))
+        return false;
+    std::vector<s5::Parsed> dt1;
+    for (const auto& m : splitSysex (data))
+        if (auto p = s5::parse (static_cast<const uint8_t*> (m.getData()), m.getSize()))
+            if (p->cmd == s5::DT1 && p->checksumOk
+                && (p->address < s5::functionBase || (p->address >= s5::toneBase && p->address < s5::swBase)))
+                dt1.push_back (*p);
+    if (dt1.empty())
+    {
+        status ("No S-550 patch or tone data in " + f.getFileName());
+        return false;
+    }
+    if (sendToUnit && isOutputOpen())
+        saveBackup ("Before load");
+
+    std::array<bool, s5::numPatches> patches {};
+    std::array<bool, s5::numTones> tones {};
+    for (const auto& p : dt1)
+    {
+        storeIncoming (p);
+        for (size_t i = 0; i < p.nibbles.size(); i += 2)
+        {
+            const auto loc = s5::locate (p.address + (uint32_t) i);
+            if (loc.area == s5::Area::patch && loc.index < s5::numPatches) patches[(size_t) loc.index] = true;
+            if (loc.area == s5::Area::tone) tones[(size_t) loc.index] = true;
+        }
+    }
+    int np = 0, nt = 0, firstTone = -1, firstPatch = -1;
+    for (int n = 0; n < s5::numPatches; ++n)
+        if (patches[(size_t) n])
+        {
+            ++np;
+            if (firstPatch < 0) firstPatch = n;
+            if (sendToUnit) { const auto b = getPatch (n); queueBytes (s5::patchAddr (n), 0, b.data(), s5::patchBytes, false); }
+        }
+    for (int n = 0; n < s5::numTones; ++n)
+        if (tones[(size_t) n])
+        {
+            ++nt;
+            if (firstTone < 0) firstTone = n;
+            if (sendToUnit) { const auto b = getTone (n); queueBytes (s5::toneAddr (n), 0, b.data(), s5::toneBytes, false); }
+        }
+    if (firstTone >= 0 && nt == 1) curTone = firstTone;
+    if (firstPatch >= 0 && np == 1) curPatch = firstPatch;
+    applyCurrent();
+    status (f.getFileName() + ": " + juce::String (np) + " patches, " + juce::String (nt) + " tones"
+            + (sendToUnit && isOutputOpen() ? " sent to the S-550 RAM" : " in the editor (SEND to play them)"));
+    return true;
+}
+
+juce::File S5Processor::getDataFolder() const
+{
+    if (dataFolderOverride() != juce::File())
+        return dataFolderOverride();
+    return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("S-550 Editor");
+}
+
+void S5Processor::setDataFolderForTest (const juce::File& folder) { dataFolderOverride() = folder; }
+
+//==============================================================================
+// Incoming
+
+void S5Processor::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& m)
+{
+    if (m.isActiveSense() || m.isMidiClock())
+        return;
+    lastInMs = now();
+    midiInActivity = true;
+    if (! m.isSysEx())
+        return;
+    const auto* d = m.getRawData();
+    const auto n = (size_t) m.getRawDataSize();
+    monitor (false, d, (int) n);
+    if (auto p = s5::parse (d, n))
+    {
+        if (p->cmd == s5::DT1 && p->checksumOk)
+        {
+            receivedNibbles += (int) p->nibbles.size();
+            storeIncoming (*p);
+        }
+        else if (p->cmd == s5::DT1)
+            status ("Checksum error in a message from the S-550");
+        else if (p->cmd == s5::RJC || p->cmd == s5::ERR)
+            status ("The S-550 rejected a transfer");
+    }
+}
+
+void S5Processor::timerCallback()
+{
+    std::vector<std::pair<Purpose, bool>> done;
+    {
+        const juce::ScopedLock sl (queueLock);
+        done.swap (finishedList);
+    }
+    for (auto& d : done)
+        finished (d.first, d.second);
+
+    if (currentTouched.exchange (false))
+        applyCurrent();
+    else if (appliedRevision.load() != revision.load())
+    {
+        appliedRevision = revision.load();
+        sendChangeMessage();
+    }
+}
+
+void S5Processor::finished (Purpose purpose, bool ok)
+{
+    static const char* what[] = { "", "tone", "patch", "function", "MIDI", "32 patches", "64 tones" };
+    if (! ok)
+    {
+        status (juce::String ("No complete answer for the ") + what[purpose]
+                + ": check the port, the device ID and Exclusive ON (MIDI > Message, column B)");
+        if (purpose == pAllTones)
+            backupAfterAll = false;
+        return;
+    }
+    if (purpose == pTone) status ("Tone " + juce::String (s5::toneName (curTone.load())) + " \"" + toneName (curTone.load()) + "\" read");
+    if (purpose == pPatch) status ("Patch " + juce::String (s5::patchName (curPatch.load())) + " \"" + patchName (curPatch.load()) + "\" read");
+    if (purpose == pAllTones && backupAfterAll)
+    {
+        backupAfterAll = false;
+        status ("GET ALL done");
+        saveBackup ("BACKUP");
+    }
+    applyCurrent();
+}
+
+void S5Processor::status (const juce::String& s)
+{
+    const juce::ScopedLock sl (statusLock);
+    statusQueue.add (s);
+}
+
+juce::String S5Processor::takeStatus()
+{
+    const juce::ScopedLock sl (statusLock);
+    if (statusQueue.isEmpty())
+        return {};
+    auto s = statusQueue[0];
+    statusQueue.remove (0);
+    return s;
+}
+
+void S5Processor::monitor (bool out, const uint8_t* p, int n)
+{
+    if (p == nullptr || n <= 0)
+        return;
+    juce::String line = juce::Time::getCurrentTime().formatted ("%H:%M:%S ") + (out ? "OUT " : "IN  ")
+                        + toHex (p, (size_t) juce::jmin (n, 20)) + (n > 20 ? " ... (" + juce::String (n) + " bytes)" : juce::String());
+    const juce::ScopedLock sl (monitorLock);
+    monitorLines.add (line);
+    if (monitorLines.size() > 300)
+        monitorLines.removeRange (0, monitorLines.size() - 300);
+}
+
+juce::StringArray S5Processor::getMonitor() const
+{
+    const juce::ScopedLock sl (monitorLock);
+    return monitorLines;
+}
+
+//==============================================================================
+// State: the image goes with the project. Restoring it never sends anything.
+
+void S5Processor::getStateInformation (juce::MemoryBlock& dest)
+{
+    auto& s = apvts.state;
+    {
+        const juce::SpinLock::ScopedLockType lock (memLock);
+        s.setProperty (StateIDs::mem, juce::Base64::toBase64 (mem.data(), mem.size()), nullptr);
+    }
+    juce::String k;
+    for (auto& b : known)
+        k << (b.load() ? '1' : '0');
+    s.setProperty (StateIDs::known, k, nullptr);
+    s.setProperty (StateIDs::tone, curTone.load(), nullptr);
+    s.setProperty (StateIDs::patch, curPatch.load(), nullptr);
+    if (auto xml = apvts.copyState().createXml())
+        copyXmlToBinary (*xml, dest);
+}
+
+void S5Processor::setStateInformation (const void* data, int size)
+{
+    auto xml = getXmlFromBinary (data, size);
+    if (xml == nullptr || ! xml->hasTagName (apvts.state.getType()))
+        return;
+    apvts.replaceState (juce::ValueTree::fromXml (*xml));
+    const auto& s = apvts.state;
+    juce::MemoryOutputStream mo;
+    if (juce::Base64::convertFromBase64 (mo, s.getProperty (StateIDs::mem).toString()) && (int) mo.getDataSize() == memBytes)
+    {
+        const juce::SpinLock::ScopedLockType lock (memLock);
+        std::memcpy (mem.data(), mo.getData(), (size_t) memBytes);
+    }
+    const auto k = s.getProperty (StateIDs::known).toString();
+    for (size_t i = 0; i < known.size(); ++i)
+        known[i] = (int) i < k.length() && k[(int) i] == '1';
+    curTone = juce::jlimit (0, s5::numTones - 1, (int) s.getProperty (StateIDs::tone, 0));
+    curPatch = juce::jlimit (0, s5::numPatches - 1, (int) s.getProperty (StateIDs::patch, 0));
+    ++revision;
+    applyCurrent();   // restoring the parameters must not send anything
+    status ("Project image restored: SEND TONE / SEND PATCH play it on the S-550");
+}
+
+//==============================================================================
+
+juce::AudioProcessorEditor* S5Processor::createEditor() { return new S5Editor (*this); }
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new S5Processor(); }

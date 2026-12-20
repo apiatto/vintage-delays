@@ -1,0 +1,275 @@
+// MIDI behaviour of the S-550 editor without hardware: the processor against a fake output and a simulated
+// unit that answers RQ1 like Ale's S-550 does (DT1 of 128 nibbles). Main points: nothing goes out until asked,
+// a panel change is one two-nibble DT1 at the right address, a newer value replaces one still waiting, a request
+// waits for its answer, GET ALL fills the image and writes a backup, the editor never writes function, MIDI or
+// wave data, and a scene file saved and loaded again gives the same memory.
+#include "../Source/PluginProcessor.h"
+#include <cstdio>
+
+static int failures = 0, checks = 0;
+#define CHECK(cond) do { ++checks; if (! (cond)) { ++failures; std::printf ("FAIL line %d: %s\n", __LINE__, #cond); } } while (0)
+
+struct Sink
+{
+    std::vector<s5::Bytes> sent;
+    void operator() (const juce::MidiMessage& m) { sent.emplace_back (m.getRawData(), m.getRawData() + m.getRawDataSize()); }
+};
+
+static int idx (const char* id) { return S5Processor::paramIndex (id); }
+
+// A simulated unit: a byte image of the parameter areas and the DT1 answers to an RQ1.
+struct FakeUnit
+{
+    std::vector<uint8_t> patches = std::vector<uint8_t> (32 * 256, 0), tones = std::vector<uint8_t> (64 * 128, 0),
+                         function = std::vector<uint8_t> (512, 0), midi = std::vector<uint8_t> (256, 0);
+
+    FakeUnit()
+    {
+        auto name = [] (uint8_t* p, const char* s, int len) { for (int i = 0; i < len; ++i) p[i] = (uint8_t) (*s ? *s++ : ' '); };
+        for (int n = 0; n < 32; ++n) name (&patches[(size_t) n * 256], "", 12);
+        for (int n = 0; n < 64; ++n) name (&tones[(size_t) n * 128], "", 8);
+        name (&patches[0], "D50 Monster", 12);
+        name (&tones[0], "0R Xpres", 8);
+        name (&tones[9 * 128], "EP Gen.", 8);
+        tones[0x0c] = 78;            // orig key
+        tones[0x25] = (uint8_t) -9;  // fine tune
+        tones[0x47] = 127;           // level
+        tones[0x13] = 0; tones[0x14] = 0x74; tones[0x15] = 0xec;   // end 29932
+        patches[0x0f] = 3;           // key mode V-Mix
+        for (int k = 0; k < 109; ++k) patches[(size_t) (0x11 + k)] = (uint8_t) (k < 50 ? 0 : 11);
+        midi[s5::miSysex] = 1;
+        function[s5::fnExtCtrl] = 1;
+    }
+
+    std::vector<s5::Bytes> answer (const s5::Bytes& rq) const
+    {
+        std::vector<s5::Bytes> out;
+        auto p = s5::parse (rq.data(), rq.size());
+        if (! p || p->cmd != s5::RQ1)
+            return out;
+        std::vector<uint8_t> nib;
+        for (uint32_t a = p->address; a < p->address + p->size; a += 2)
+        {
+            const auto loc = s5::locate (a);
+            uint8_t b = 0;
+            if (loc.area == s5::Area::patch) b = patches[(size_t) (loc.index * 256 + loc.byteOffset)];
+            if (loc.area == s5::Area::tone) b = tones[(size_t) (loc.index * 128 + loc.byteOffset)];
+            if (loc.area == s5::Area::function) b = function[(size_t) loc.byteOffset];
+            if (loc.area == s5::Area::midi) b = midi[(size_t) loc.byteOffset];
+            nib.push_back (b >> 4);
+            nib.push_back (b & 15);
+        }
+        for (size_t at = 0; at < nib.size(); at += 128)
+            out.push_back (s5::dataMessage (0, s5::DT1, p->address + (uint32_t) at, nib.data() + at, std::min ((size_t) 128, nib.size() - at)));
+        return out;
+    }
+};
+
+int main()
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    const auto temp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("s550-midi-test");
+    temp.deleteRecursively();
+    S5Processor::setDataFolderForTest (temp);
+
+    FakeUnit unit;
+    S5Processor proc;
+    proc.stopSenderThreadForTest();
+    Sink sink;
+    proc.setMidiOutputForTest (std::ref (sink));
+    double t = 1000.0;
+    auto tick = [&] (double ms) { for (double e = t + ms; t < e; t += 2.0) { proc.setNowForTest (t); proc.runSenderTick (t); } };
+    // Run the sender, answering every RQ1 like the unit.
+    auto run = [&] (double ms)
+    {
+        const double end = t + ms;
+        while (t < end)
+        {
+            const size_t before = sink.sent.size();
+            proc.setNowForTest (t);
+            proc.runSenderTick (t);
+            for (size_t i = before; i < sink.sent.size(); ++i)
+                for (auto& a : unit.answer (sink.sent[i]))
+                    proc.receiveForTest (juce::MidiMessage (a.data(), (int) a.size()));
+            t += 2.0;
+        }
+        proc.applyIncomingForTest();
+    };
+
+    // Nothing at start, nothing on parameter restore.
+    tick (200);
+    CHECK (sink.sent.empty());
+    CHECK (idx ("t_tvfCutoff") >= 0 && idx ("p_keyMode") >= 0 && idx ("t_startPoint") < 0);
+
+    // GET: tone and patch being edited.
+    proc.requestCurrent();
+    run (3000);
+    CHECK (sink.sent.size() == 2);
+    CHECK (sink.sent[0] == s5::rq1 (0, s5::toneAddr (0), s5::toneSpan));
+    CHECK (sink.sent[1] == s5::rq1 (0, s5::patchAddr (0), s5::patchSpan));
+    CHECK (proc.isToneKnown (0) && proc.isPatchKnown (0) && ! proc.isToneKnown (1));
+    CHECK (proc.toneName (0) == "0R Xpres" && proc.patchName (0) == "D50 Monster");
+    CHECK (proc.getValue (idx ("t_origKey")) == 78);
+    CHECK (proc.getValue (idx ("t_fineTune")) == -9);
+    CHECK (proc.getValue (idx ("p_keyMode")) == 3);
+    CHECK (S5Processor::valueText (idx ("p_keyMode"), 3) == "V-Mix");
+    CHECK (S5Processor::valueText (idx ("t_origKey"), 78) == "F#5 (78)");
+    CHECK (! proc.isBusy());
+
+    // A panel change: one DT1 of two nibbles at tone 0 + 2 * 0x26.
+    sink.sent.clear();
+    proc.setValue (idx ("t_tvfCutoff"), 90);
+    tick (100);
+    CHECK (sink.sent.size() == 1);
+    if (! sink.sent.empty())
+        CHECK (sink.sent[0] == s5::dt1Byte (0, s5::toneAddr (0), 0x26, 90));
+    CHECK (proc.getTone (0)[0x26] == 90);
+
+    // Signed values: fine tune -20 goes out as EC.
+    sink.sent.clear();
+    proc.setValue (idx ("t_fineTune"), -20);
+    tick (100);
+    CHECK (sink.sent.size() == 1 && sink.sent[0] == s5::dt1Byte (0, s5::toneAddr (0), 0x25, 0xec));
+
+    // A burst of values for the same parameter: the newer replaces the one still waiting.
+    sink.sent.clear();
+    for (int v = 0; v < 30; ++v)
+    {
+        proc.setValue (idx ("t_tvfReso"), v);
+        tick (4);
+    }
+    tick (200);
+    CHECK (sink.sent.size() < 30 && ! sink.sent.empty());
+    CHECK (sink.sent.back() == s5::dt1Byte (0, s5::toneAddr (0), 0x27, 29));
+
+    // DT1 from the panel of the unit (edit of the current tone) updates the parameters.
+    {
+        const auto m = s5::dt1Byte (0, s5::toneAddr (0), 0x47, 64);
+        proc.receiveForTest (juce::MidiMessage (m.data(), (int) m.size()));
+        proc.applyIncomingForTest();
+        CHECK (proc.getValue (idx ("t_level")) == 64);
+        sink.sent.clear();
+        tick (100);
+        CHECK (sink.sent.empty());   // nothing echoed back
+    }
+
+    // Key map: a range of keys in one DT1 at patch offset 0x7e + key.
+    sink.sent.clear();
+    proc.setKeys (1, 10, 19, 12);
+    tick (200);
+    CHECK (sink.sent.size() == 1);
+    if (! sink.sent.empty())
+    {
+        auto p = s5::parse (sink.sent[0].data(), sink.sent[0].size());
+        CHECK (p && p->address == s5::patchAddr (0) + 2 * (0x7e + 10) && p->nibbles.size() == 20 && p->checksumOk);
+    }
+    CHECK (proc.getPatch (0)[(size_t) (0x7e + 15)] == 12);
+
+    // Names.
+    sink.sent.clear();
+    proc.setToneName ("Bright");
+    tick (100);
+    CHECK (proc.toneName (0) == "Bright" && sink.sent.size() == 1 && sink.sent[0].size() == 9 + 16 + 2);
+
+    // Select another tone: not known -> one RQ1.
+    sink.sent.clear();
+    proc.selectTone (9);
+    run (2000);
+    CHECK (sink.sent.size() == 1 && proc.toneName (9) == "EP Gen.");
+
+    // GET ALL: four requests, image full, backup written.
+    sink.sent.clear();
+    proc.requestAll();
+    run (60000);
+    CHECK (sink.sent.size() == 4);
+    CHECK (proc.isFunctionKnown() && proc.isMidiKnown() && proc.isPatchKnown (31) && proc.isToneKnown (63));
+    CHECK (proc.getMidi()[s5::miSysex] == 1 && proc.getFunction()[s5::fnExtCtrl] == 1);
+    const auto backups = temp.getChildFile ("Backups").findChildFiles (juce::File::findFiles, false, "BACKUP-*.syx");
+    CHECK (backups.size() == 1);
+    // GET ALL read the unit again: tone 0 is the unit's (cutoff 0, name 0R Xpres), the editor's changes were not sent as a tone.
+    CHECK (proc.toneName (0) == "0R Xpres");
+
+    // A request with no answer times out and does not block the queue.
+    {
+        S5Processor mute;
+        mute.stopSenderThreadForTest();
+        Sink s2;
+        mute.setMidiOutputForTest (std::ref (s2));
+        mute.requestCurrent();
+        for (double x = 0; x < 8000; x += 2) { mute.setNowForTest (x); mute.runSenderTick (x); }
+        mute.applyIncomingForTest();
+        CHECK (s2.sent.size() == 2 && ! mute.isBusy() && ! mute.isToneKnown (0));
+    }
+
+    // The editor never writes function/MIDI/wave data, even if asked through the queue.
+    {
+        sink.sent.clear();
+        const uint8_t b = 0;
+        auto m = s5::dt1Byte (0, s5::midiBase, s5::miSysex, b);
+        // Through a file: function/MIDI blocks are ignored on load, so nothing is queued for them.
+        const auto f = temp.getChildFile ("midi-only.syx");
+        f.replaceWithData (m.data(), m.size());
+        CHECK (! proc.loadFile (f, true));
+        tick (200);
+        CHECK (sink.sent.empty());
+    }
+
+    // Scene round trip: save, change, load -> same memory; with "send" the patches/tones go out, after a "Before load" copy.
+    {
+        const auto scene = temp.getChildFile ("scene.syx");
+        CHECK (proc.saveSceneFile (scene));
+        const auto before = proc.getTone (0);
+        proc.selectTone (0);
+        proc.setValue (idx ("t_tvfCutoff"), 3);
+        tick (200);
+        CHECK (proc.getTone (0)[0x26] == 3);
+        sink.sent.clear();
+        CHECK (proc.loadFile (scene, true));
+        CHECK (proc.getTone (0) == before);
+        tick (30000);
+        int dt1 = 0, bad = 0;
+        for (auto& m : sink.sent)
+        {
+            auto p = s5::parse (m.data(), m.size());
+            if (p && p->cmd == s5::DT1) ++dt1;
+            if (p && p->address >= s5::functionBase && p->address < s5::toneBase) ++bad;
+        }
+        CHECK (dt1 == 32 * 4 + 64 * 2);   // patches and tones only, 128 nibbles each
+        CHECK (bad == 0);
+        CHECK (temp.getChildFile ("Backups").findChildFiles (juce::File::findFiles, false, "Before load-*.syx").size() == 1);
+    }
+
+    // State: image and selection travel with the project, and restoring sends nothing.
+    {
+        juce::MemoryBlock st;
+        proc.getStateInformation (st);
+        S5Processor other;
+        other.stopSenderThreadForTest();
+        Sink s3;
+        other.setMidiOutputForTest (std::ref (s3));
+        other.setStateInformation (st.getData(), (int) st.getSize());
+        for (double x = 0; x < 500; x += 2) { other.setNowForTest (x); other.runSenderTick (x); }
+        CHECK (s3.sent.empty());
+        CHECK (other.toneName (0) == "0R Xpres" && other.isPatchKnown (0) && other.getCurrentTone() == proc.getCurrentTone());
+    }
+
+    // The real backup of Ale's unit (20/12/2026, MIDI-STACK disk), when present in testdata.
+    {
+        const auto f = juce::File (S5_TESTDATA).getChildFile ("BACKUP-PARAMS-2026-12-20_18-39-34.syx");
+        if (f.existsAsFile())
+        {
+            S5Processor real;
+            real.stopSenderThreadForTest();
+            CHECK (real.loadFile (f, false));
+            CHECK (real.patchName (0) == "D50 Monster" && real.toneName (0) == "0R Xpres" && real.toneName (9) == "EP Gen.");
+            real.selectTone (0);
+            CHECK (real.getValue (idx ("t_origKey")) == 78 && real.getValue (idx ("t_fineTune")) == -9);
+        }
+        else
+            std::printf ("(real backup not in testdata, skipped)\n");
+    }
+
+    temp.deleteRecursively();
+    std::printf ("%d checks, %d failures\n", checks, failures);
+    return failures ? 1 : 0;
+}
