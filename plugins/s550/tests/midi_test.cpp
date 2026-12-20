@@ -320,6 +320,27 @@ int main()
         proc.pressPanelKey (S5Processor::keyExecute);
         tick (100);
         CHECK (sink.sent.empty());
+        // EXECUTE behind other queued messages: refused, not delayed.
+        proc.pressPanelKey (S5Processor::keyMode);
+        proc.setNowForTest (t);
+        proc.armExecute (true);
+        proc.pressPanelKey (S5Processor::keyExecute);
+        tick (200);
+        CHECK (sink.sent.size() == 1 && sink.sent[0][10] == 0x0b);
+        CHECK (! proc.isExecuteArmed());
+        // During a read (GET): panel keys refused.
+        sink.sent.clear();
+        proc.requestCurrent();
+        CHECK (proc.isBusy());
+        proc.setNowForTest (t);
+        proc.armExecute (true);
+        proc.pressPanelKey (S5Processor::keyExecute);
+        proc.pressPanelKey (S5Processor::keyDown);
+        run (20000);
+        bool anyKey = false;
+        for (auto& m : sink.sent)
+            anyKey = anyKey || (m.size() == 13 && m[5] == 0x00 && m[6] == 0x04);
+        CHECK (! anyKey);
     }
 
     // READ WAVE: tone 0 (wave A, segment 1, one segment) -> one RQ1 of a segment, samples decoded.

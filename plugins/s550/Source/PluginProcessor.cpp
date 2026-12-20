@@ -687,8 +687,27 @@ bool S5Processor::isExecuteArmed() const
 
 void S5Processor::pressPanelKey (PanelKey k)
 {
+    // A key queued behind a read would reach the unit later, on a screen the user no longer sees.
+    if (isBusy())
+    {
+        if (k == keyExecute)
+            executeArmedUntil = -1.0;
+        status ("Panel key not sent: wait for the reading from the S-550 to finish");
+        return;
+    }
     if (k == keyExecute)
     {
+        bool queued;
+        {
+            const juce::ScopedLock sl (queueLock);
+            queued = ! outQueue.empty();
+        }
+        if (queued)
+        {
+            executeArmedUntil = -1.0;
+            status ("EXECUTE not sent: other messages are still going to the S-550, try again");
+            return;
+        }
         if (! isExecuteArmed())
         {
             executeArmedUntil = -1.0;
