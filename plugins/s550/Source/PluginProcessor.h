@@ -110,6 +110,10 @@ public:
     void setPartValue (PartField, int part, int value);
     void setVoiceMode (int value);
     void setPatchOutput (int patch, int value);
+    // Start, loop and end of the tone being edited (samples in the wave bank), kept inside the tone's
+    // segments and in order; loop length follows. Sent as DT1 (RAM).
+    void setPoints (int start, int loop, int end);
+    static int loopLengthFor (int loop, int end) { return end - loop; }
     static bool isPlayPageWrite (const s5::Parsed&);
 
     // ---- MIDI ports ---------------------------------------------------------------------------

@@ -225,6 +225,30 @@ int main()
         CHECK (sink.sent.size() == 1 && sink.sent[0] == s5::dt1Byte (0, s5::patchAddr (5), 0xf3, 2));
     }
 
+    // Sample points: relative to the tone's first segment, clamped to its segments (tone 0 has one segment
+    // here: last sample 12287), one DT1 of 9 bytes for start/end/loop and one for loop length = end - loop.
+    {
+        sink.sent.clear();
+        proc.setPoints (100, 5000, 20000);
+        tick (200);
+        CHECK (sink.sent.size() == 2);
+        if (sink.sent.size() == 2)
+        {
+            auto a = *s5::parse (sink.sent[0].data(), sink.sent[0].size());
+            auto b = *s5::parse (sink.sent[1].data(), sink.sent[1].size());
+            CHECK (a.address == s5::toneAddr (0) + 2 * 0x10 && a.nibbles.size() == 18);
+            CHECK (b.address == s5::toneAddr (0) + 2 * 0x66 && b.nibbles.size() == 6);
+        }
+        const auto t = proc.getTone (0);
+        auto pt = [&] (int o) { return (t[(size_t) o] << 16) | (t[(size_t) o + 1] << 8) | t[(size_t) o + 2]; };
+        CHECK (pt (0x10) == 100 && pt (0x13) == 12287 && pt (0x16) == 5000 && pt (0x66) == 12287 - 5000);
+        // Loop before start is pulled up to start.
+        proc.setPoints (3000, 10, 9000);
+        tick (200);
+        const auto t2 = proc.getTone (0);
+        CHECK (((t2[0x16] << 16) | (t2[0x17] << 8) | t2[0x18]) == 3000);
+    }
+
     // READ WAVE: tone 0 (wave A, segment 1, one segment) -> one RQ1 of a segment, samples decoded.
     {
         sink.sent.clear();

@@ -50,7 +50,8 @@ private:
     std::unique_ptr<MultiView> multiView;
     std::unique_ptr<MonitorView> monitorView;
     std::unique_ptr<WaveView> waveView;
-    juce::TextButton readWaveBtn { "READ WAVE" }, waveZoomBtn { "ZOOM: LOOP" };
+    juce::TextButton readWaveBtn { "READ WAVE" }, waveZoomBtn { "ZOOM: LOOP" }, restorePointsBtn { "RESTORE POINTS" };
+    juce::TextButton nudgeBtn[4];
 
     juce::TextButton getBtn { "GET" }, getAllBtn { "GET ALL" }, sendToneBtn { "SEND TONE" }, sendPatchBtn { "SEND PATCH" },
                      loadBtn { "LOAD .SYX" }, saveBtn { "SAVE .SYX" }, setupBtn { "SETUP" };

@@ -447,6 +447,43 @@ void S5Processor::setVoiceMode (int value)
     sendChangeMessage();
 }
 
+void S5Processor::setPoints (int start, int loop, int end)
+{
+    const int n = curTone.load();
+    auto t = getTone (n);
+    const int top = juce::jlimit (0, s5::segmentsPerBank - 1, (int) t[0x0e]);
+    const int len = juce::jlimit (1, s5::segmentsPerBank - top, (int) t[0x0f]);
+    // Points count from the start of the tone's first segment (verified on Ale's backup: start 0 with
+    // segment top > 0, end never above segment length x 12288 - 1).
+    const int hi = len * s5::samplesPerSegment - 1;   // last sample of the last segment (36863 for 3)
+    juce::ignoreUnused (top);
+    end = juce::jlimit (4, hi, end);
+    start = juce::jlimit (0, end - 4, start);
+    loop = juce::jlimit (start, end - 4, loop);
+    uint8_t pts[9];
+    auto put = [] (uint8_t* p, int v) { p[0] = (uint8_t) ((v >> 16) & 0xff); p[1] = (uint8_t) ((v >> 8) & 0xff); p[2] = (uint8_t) (v & 0xff); };
+    put (pts, start);
+    put (pts + 3, end);
+    put (pts + 6, loop);
+    // Loop length = end - loop (8 of 13 tones on Ale's disk). A one-shot tone with no loop (loop 0,
+    // length 0) keeps length 0 unless its loop point is moved.
+    const int oldLoop = (t[0x16] << 16) | (t[0x17] << 8) | t[0x18], oldLen = (t[0x66] << 16) | (t[0x67] << 8) | t[0x68];
+    const bool writeLength = ! (oldLen == 0 && oldLoop == 0 && loop == 0);
+    uint8_t ll[3];
+    put (ll, loopLengthFor (loop, end));
+    {
+        const juce::SpinLock::ScopedLockType lock (memLock);
+        std::copy (pts, pts + 9, mem.begin() + memOffset (true, n) + 0x10);
+        if (writeLength)
+            std::copy (ll, ll + 3, mem.begin() + memOffset (true, n) + 0x66);
+    }
+    ++revision;
+    queueBytes (s5::toneAddr (n), 0x10, pts, 9, true);
+    if (writeLength)
+        queueBytes (s5::toneAddr (n), 0x66, ll, 3, true);
+    sendChangeMessage();
+}
+
 void S5Processor::setPatchOutput (int patch, int value)
 {
     if (patch == curPatch.load())

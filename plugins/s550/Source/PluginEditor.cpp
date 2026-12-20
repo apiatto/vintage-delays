@@ -520,47 +520,114 @@ struct S5Panel::MonitorView : public juce::Component
     S5Panel& ed;
 };
 
-// The samples of the tone being edited (its wave segments), with Start, Loop and End. Read only: READ WAVE
-// asks the S-550 for the segments with RQ1. Points are counted inside the wave bank.
+// The samples of the tone being edited (its wave segments), with Start, Loop and End. READ WAVE asks the
+// S-550 for the segments with RQ1 (read only). Drag a marker to move it (DT1 of the tone's points, RAM);
+// the nudge buttons move the selected marker by 1 or 10 samples. Points count from the tone's first segment.
 struct S5Panel::WaveView : public juce::Component
 {
     WaveView (S5Panel& e) : ed (e) {}
     bool zoomLoop = false;
+    int selected = 2;   // 0 start, 1 loop, 2 end
+    int dragging = -1;
+    int savedTone = -1, saved[3] {};
+
+    struct Geo { int bank, base, len, from, count, pts[3]; juce::Rectangle<float> r; };
+
+    Geo geo() const
+    {
+        Geo g;
+        const int n = ed.proc.getCurrentTone();
+        const auto t = ed.proc.getTone (n);
+        g.bank = S5Processor::waveBankOfTone (n, t[0x0d]);
+        const int top = juce::jlimit (0, s5::segmentsPerBank - 1, (int) t[0x0e]);
+        g.len = juce::jlimit (1, s5::segmentsPerBank - top, (int) t[0x0f]) * s5::samplesPerSegment;
+        g.base = top * s5::samplesPerSegment;
+        auto point = [&] (int off) { return (t[(size_t) off] << 16) | (t[(size_t) off + 1] << 8) | t[(size_t) off + 2]; };
+        g.pts[0] = point (0x10);
+        g.pts[1] = point (0x16);
+        g.pts[2] = point (0x13);
+        g.from = 0;
+        g.count = g.len;
+        if (zoomLoop && g.pts[2] > g.pts[1])
+        {
+            const int span = g.pts[2] - g.pts[1];
+            g.from = juce::jmax (0, g.pts[1] - span / 4);
+            g.count = juce::jmax (64, juce::jmin (g.len - g.from, span + span / 2));
+        }
+        g.r = getLocalBounds().reduced (0, 18).toFloat();
+        return g;
+    }
+
+    static float xOf (const Geo& g, int smp) { return g.r.getX() + (float) (smp - g.from) * g.r.getWidth() / (float) g.count; }
+    static int smpOf (const Geo& g, float x) { return g.from + juce::roundToInt ((x - g.r.getX()) * (float) g.count / g.r.getWidth()); }
+
+    void remember()
+    {
+        const auto g = geo();
+        if (savedTone != ed.proc.getCurrentTone())
+        {
+            savedTone = ed.proc.getCurrentTone();
+            std::copy (g.pts, g.pts + 3, saved);
+        }
+    }
+
+    void movePoint (int which, int value)
+    {
+        remember();
+        const auto g = geo();
+        int p[3] = { g.pts[0], g.pts[1], g.pts[2] };
+        p[which] = value;
+        ed.proc.setPoints (p[0], p[1], p[2]);
+    }
+
+    void nudge (int delta) { const auto g = geo(); movePoint (selected, g.pts[selected] + delta); }
+
+    void restore()
+    {
+        if (savedTone == ed.proc.getCurrentTone())
+            ed.proc.setPoints (saved[0], saved[1], saved[2]);
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        const auto g = geo();
+        float best = 1.0e9f;
+        for (int i = 0; i < 3; ++i)
+        {
+            const float d = std::abs (xOf (g, g.pts[i]) - (float) e.x);
+            if (d < best) { best = d; selected = i; }
+        }
+        dragging = best < 10.0f ? selected : -1;
+        repaint();
+    }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (dragging >= 0)
+            movePoint (dragging, smpOf (geo(), (float) e.x));
+    }
+
+    void mouseUp (const juce::MouseEvent&) override { dragging = -1; }
 
     void paint (juce::Graphics& g) override
     {
-        const int n = ed.proc.getCurrentTone();
-        const auto t = ed.proc.getTone (n);
-        const int bank = S5Processor::waveBankOfTone (n, t[0x0d]);
-        const int top = juce::jlimit (0, s5::segmentsPerBank - 1, (int) t[0x0e]);
-        const int len = juce::jlimit (1, s5::segmentsPerBank - top, (int) t[0x0f]);
-        auto point = [&] (int off) { return (t[(size_t) off] << 16) | (t[(size_t) off + 1] << 8) | t[(size_t) off + 2]; };
-        const int start = point (0x10), end = point (0x13), loop = point (0x16);
-
-        int from = top * s5::samplesPerSegment, count = len * s5::samplesPerSegment;
-        if (zoomLoop && end > loop)
-        {
-            const int span = end - loop;
-            from = juce::jmax (0, loop - span / 4);
-            count = juce::jmax (64, juce::jmin (s5::samplesPerBank - from, span + span / 2));
-        }
-        auto r = getLocalBounds().reduced (0, 18).toFloat();
+        const auto G = geo();
+        const auto& r = G.r;
         g.setColour (phosLine);
         g.drawRect (r);
         g.drawHorizontalLine ((int) r.getCentreY(), r.getX(), r.getRight());
 
-        const auto samples = ed.proc.getWave (bank, from, count);
+        const auto samples = ed.proc.getWave (G.bank, G.base + G.from, G.count);
         const int w = (int) r.getWidth();
-        auto xOf = [&] (int smp) { return r.getX() + (float) (smp - from) * r.getWidth() / (float) count; };
         g.setColour (phos);
         for (int x = 0; x < w; ++x)
         {
-            const int a = (int) ((int64_t) x * count / w), b = juce::jmax (a + 1, (int) ((int64_t) (x + 1) * count / w));
-            const int seg = (from + a) / s5::samplesPerSegment;
-            if (! ed.proc.isSegmentKnown (bank, juce::jmin (seg, s5::segmentsPerBank - 1)))
+            const int a = (int) ((int64_t) x * G.count / w), b = juce::jmax (a + 1, (int) ((int64_t) (x + 1) * G.count / w));
+            const int seg = (G.base + G.from + a) / s5::samplesPerSegment;
+            if (! ed.proc.isSegmentKnown (G.bank, juce::jmin (seg, s5::segmentsPerBank - 1)))
                 continue;
             int lo = 2047, hi = -2048;
-            for (int i = a; i < b && i < count; ++i)
+            for (int i = a; i < b && i < G.count; ++i)
             {
                 lo = juce::jmin (lo, (int) samples[(size_t) i]);
                 hi = juce::jmax (hi, (int) samples[(size_t) i]);
@@ -569,37 +636,38 @@ struct S5Panel::WaveView : public juce::Component
             const float y2 = r.getCentreY() - (float) lo / 2048.0f * r.getHeight() / 2.0f;
             g.drawVerticalLine ((int) r.getX() + x, y1, juce::jmax (y1 + 1.0f, y2));
         }
-        // Segment borders and the parts not read yet.
         g.setFont (mono (11.0f));
-        for (int s = from / s5::samplesPerSegment; s * s5::samplesPerSegment < from + count && s < s5::segmentsPerBank; ++s)
+        const int firstSeg = (G.base + G.from) / s5::samplesPerSegment;
+        for (int s = firstSeg; s * s5::samplesPerSegment < G.base + G.from + G.count && s < s5::segmentsPerBank; ++s)
         {
-            const float x0 = juce::jmax (r.getX(), xOf (s * s5::samplesPerSegment));
-            const float x1 = juce::jmin (r.getRight(), xOf ((s + 1) * s5::samplesPerSegment));
+            const float x0 = juce::jmax (r.getX(), xOf (G, s * s5::samplesPerSegment - G.base));
+            const float x1 = juce::jmin (r.getRight(), xOf (G, (s + 1) * s5::samplesPerSegment - G.base));
             g.setColour (phosLine);
             g.drawVerticalLine ((int) x0, r.getY(), r.getBottom());
-            if (! ed.proc.isSegmentKnown (bank, s))
+            if (! ed.proc.isSegmentKnown (G.bank, s))
             {
                 g.setColour (phosDim);
                 g.drawText ("seg " + juce::String (s + 1) + " not read", juce::Rectangle<float> (x0, r.getCentreY() - 20, x1 - x0, 16),
                             juce::Justification::centred, true);
             }
         }
-        auto marker = [&] (int smp, const char* name, juce::Colour c)
+        static const char* names[] = { "START", "LOOP", "END" };
+        const juce::Colour cols[] = { phosBright, juce::Colour (0xffffd060), phosBright };
+        for (int i = 0; i < 3; ++i)
         {
-            if (smp < from || smp > from + count)
-                return;
-            const float x = xOf (smp);
-            g.setColour (c);
-            g.drawVerticalLine ((int) x, r.getY() - 14, r.getBottom());
-            g.drawText (name, juce::Rectangle<float> (x + 3, r.getY() - 16, 80, 14), juce::Justification::centredLeft);
-        };
-        marker (start, "START", phosBright);
-        marker (loop, "LOOP", juce::Colour (0xffffd060));
-        marker (end, "END", phosBright);
+            const int smp = G.pts[i];
+            if (smp < G.from || smp > G.from + G.count)
+                continue;
+            const float x = xOf (G, smp);
+            g.setColour (cols[i]);
+            g.fillRect (x - (i == selected ? 1.0f : 0.5f), r.getY() - 14, i == selected ? 3.0f : 1.0f, r.getHeight() + 14);
+            g.drawText (juce::String (names[i]) + (i == selected ? " *" : ""), juce::Rectangle<float> (x + 4, r.getY() - 16, 90, 14),
+                        juce::Justification::centredLeft);
+        }
         g.setColour (phosDim);
-        g.drawText ("Wave " + juce::String::charToString ((juce::juce_wchar) ('A' + bank)) + "  segments " + juce::String (top + 1) + "-"
-                        + juce::String (top + len) + "   samples " + juce::String (from) + "-" + juce::String (from + count)
-                        + "   start " + juce::String (start) + "  loop " + juce::String (loop) + "  end " + juce::String (end),
+        g.drawText ("Wave " + juce::String::charToString ((juce::juce_wchar) ('A' + G.bank)) + "  segments " + juce::String (G.base / s5::samplesPerSegment + 1)
+                        + "-" + juce::String ((G.base + G.len) / s5::samplesPerSegment) + "    start " + juce::String (G.pts[0]) + "   loop "
+                        + juce::String (G.pts[1]) + "   end " + juce::String (G.pts[2]) + "   (samples from the tone's first segment)",
                     getLocalBounds().removeFromBottom (16), juce::Justification::centredLeft, true);
     }
     S5Panel& ed;
@@ -738,6 +806,20 @@ S5Panel::S5Panel (S5Processor& p) : proc (p)
         addChildComponent (b);
     }
     readWaveBtn.onClick = [this] { proc.readToneWave(); };
+    const int steps[] = { -10, -1, 1, 10 };
+    for (int i = 0; i < 4; ++i)
+    {
+        auto& b = nudgeBtn[i];
+        b.setButtonText (steps[i] < 0 ? juce::String (steps[i]) : "+" + juce::String (steps[i]));
+        b.setColour (juce::TextButton::buttonColourId, phosBg);
+        b.setColour (juce::TextButton::textColourOffId, phosBright);
+        b.onClick = [this, d = steps[i]] { waveView->nudge (d); };
+        addChildComponent (b);
+    }
+    restorePointsBtn.setColour (juce::TextButton::buttonColourId, phosBg);
+    restorePointsBtn.setColour (juce::TextButton::textColourOffId, phosBright);
+    restorePointsBtn.onClick = [this] { waveView->restore(); };
+    addChildComponent (restorePointsBtn);
     waveZoomBtn.onClick = [this]
     {
         waveView->zoomLoop = ! waveView->zoomLoop;
@@ -799,6 +881,9 @@ void S5Panel::showPage (int pg)
     monitorView->setVisible (pg == monitorPage);
     waveView->setVisible (pg == wavePage);
     readWaveBtn.setVisible (pg == wavePage);
+    for (auto& b : nudgeBtn)
+        b.setVisible (pg == wavePage);
+    restorePointsBtn.setVisible (pg == wavePage);
     waveZoomBtn.setVisible (pg == wavePage);
     resized();
     repaint();
@@ -903,6 +988,14 @@ void S5Panel::resized()
         readWaveBtn.setBounds (bar.removeFromLeft (130));
         bar.removeFromLeft (8);
         waveZoomBtn.setBounds (bar.removeFromLeft (130));
+        bar.removeFromLeft (30);
+        for (auto& b : nudgeBtn)
+        {
+            b.setBounds (bar.removeFromLeft (50));
+            bar.removeFromLeft (4);
+        }
+        bar.removeFromLeft (20);
+        restorePointsBtn.setBounds (bar.removeFromLeft (170));
         w.removeFromTop (8);
         waveView->setBounds (w);
     }
