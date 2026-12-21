@@ -710,9 +710,36 @@ struct S5Panel::KeymapView : public juce::Component
     {
         return getLocalBounds().toFloat().withTrimmedLeft (listW + 10).withTrimmedTop (headH).withTrimmedBottom (kbH + stripH + 6);
     }
-    float keyW() const { return mapArea().getWidth() / (float) s5::numKeys; }
-    float keyX (int k) const { return mapArea().getX() + k * keyW(); }
-    int keyAtX (float x) const { return juce::jlimit (0, s5::numKeys - 1, (int) std::floor ((x - mapArea().getX()) / keyW())); }
+    // Zoom: how many keys fill the width (109 = all); scroll: the first key shown.
+    int visibleKeys = s5::numKeys;
+    float firstKey = 0.0f;
+    float keyW() const { return mapArea().getWidth() / (float) visibleKeys; }
+    float keyX (int k) const { return mapArea().getX() + ((float) k - firstKey) * keyW(); }
+    int keyAtX (float x) const { return juce::jlimit (0, s5::numKeys - 1, (int) std::floor ((x - mapArea().getX()) / keyW() + firstKey)); }
+    void setZoom (int keysShown, float centreKey)
+    {
+        visibleKeys = juce::jlimit (12, s5::numKeys, keysShown);
+        scrollTo (centreKey - visibleKeys * 0.5f);
+    }
+    void scrollTo (float k)
+    {
+        firstKey = juce::jlimit (0.0f, (float) (s5::numKeys - visibleKeys), k);
+        repaint();
+    }
+    juce::Rectangle<float> zoomButton (int i) const   // 0 "-", 1 "+", 2 "ALL"
+    {
+        const auto a = mapArea();
+        return { a.getRight() - 150.0f + i * 40.0f + (i == 2 ? 0.0f : 0.0f), 0.0f, i == 2 ? 60.0f : 34.0f, headH - 5.0f };
+    }
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
+    {
+        if (! mapArea().withBottom (mapArea().getBottom() + kbH).contains (e.position))
+            return;
+        if (e.mods.isCommandDown() || e.mods.isCtrlDown())
+            setZoom (juce::roundToInt (visibleKeys * (w.deltaY > 0 ? 0.8f : 1.25f)), (float) keyAtX (e.position.x));
+        else
+            scrollTo (firstKey - (std::abs (w.deltaX) > std::abs (w.deltaY) ? w.deltaX : w.deltaY) * 20.0f);
+    }
 
     // Lane of a row: whole height when only the 1st tone plays, else the 2nd tone above the 1st.
     juce::Rectangle<float> lane (int row, int km, const std::vector<uint8_t>& p) const
@@ -778,7 +805,7 @@ struct S5Panel::KeymapView : public juce::Component
         juce::String head = patchLabel (ed.proc, ed.proc.getCurrentPatch()) + "    Key Mode " + s5::lists::keyMode[km];
         if (km == 1) head << "    velocity threshold " << (int) p[0x10] << " (drag the line)";
         if (km == 2 || km == 3) head << "    both tones sound: upper lane 2nd tone, lower lane 1st tone";
-        g.drawText (head, getLocalBounds().withTrimmedLeft ((int) listW + 10).removeFromTop ((int) headH - 4), juce::Justification::centredLeft, true);
+        g.drawText (head, getLocalBounds().withTrimmedLeft ((int) listW + 10).withTrimmedRight (200).removeFromTop ((int) headH - 4), juce::Justification::centredLeft, true);
 
         // Tone list
         auto list = getLocalBounds().toFloat().withWidth (listW);
@@ -806,8 +833,28 @@ struct S5Panel::KeymapView : public juce::Component
             g.drawText (toneLabel (ed.proc, t), r.withTrimmedLeft (18), juce::Justification::centredLeft, true);
         }
 
+        // Zoom buttons
+        {
+            const char* zl[] = { "-", "+", "ALL" };
+            g.setFont (mono (12.0f, true));
+            for (int i = 0; i < 3; ++i)
+            {
+                const auto r = zoomButton (i);
+                g.setColour (phosBg);
+                g.fillRoundedRectangle (r, 3.0f);
+                g.setColour (phosDim);
+                g.drawRoundedRectangle (r, 3.0f, 1.0f);
+                g.setColour (phosBright);
+                g.drawText (zl[i], r, juce::Justification::centred);
+            }
+            g.setColour (phosDim);
+            g.setFont (mono (11.0f));
+            g.drawText ("zoom", zoomButton (0).translated (-44, 0).withWidth (40), juce::Justification::centredRight);
+        }
         // Map background: a faint column per key, darker on black keys.
         const auto a = mapArea();
+        g.saveState();
+        g.reduceClipRegion (a.withBottom (a.getBottom() + kbH).toNearestInt());
         g.setColour (juce::Colour (0xff06120b));
         g.fillRect (a);
         for (int k = 0; k < s5::numKeys; ++k)
@@ -847,10 +894,11 @@ struct S5Panel::KeymapView : public juce::Component
                 // Name: horizontal when the zone is wide enough, else vertical, letter by letter.
                 const juce::String name = ed.proc.isToneKnown (r.tone) ? ed.proc.toneName (r.tone).trim() : juce::String (s5::toneName (r.tone));
                 g.setColour (isSel ? juce::Colour (0xff1a1200) : isFiller ? phosDim : juce::Colour (0xff04140a));
-                if (z.getWidth() >= 60)
+                const auto zv = z.getIntersection (a);
+                if (zv.getWidth() >= 60)
                 {
                     g.setFont (mono (12.0f, true));
-                    g.drawText (juce::String (s5::toneName (r.tone)) + " " + name, z.reduced (4, 2).removeFromTop (16), juce::Justification::centredLeft, true);
+                    g.drawText (juce::String (s5::toneName (r.tone)) + " " + name, zv.reduced (4, 2).removeFromTop (16), juce::Justification::centredLeft, true);
                 }
                 else
                 {
@@ -875,26 +923,49 @@ struct S5Panel::KeymapView : public juce::Component
             g.drawText ("1st tone", juce::Rectangle<float> (a.getRight() - 220, a.getBottom() - 14, 216, 12), juce::Justification::centredRight);
         }
 
-        // Keyboard; the original key of the selected tone in gold.
+        // Keyboard, one column per key like the zones: white under every key, black keys on top, the
+        // original key of the selected tone in gold.
         const int orig = ed.proc.isToneKnown (sel) ? (int) ed.proc.getTone (sel)[0x0c] : -1;
-        const float ky = a.getBottom() + 4;
-        for (int pass = 0; pass < 2; ++pass)
-            for (int k = 0; k < s5::numKeys; ++k)
+        const float ky = a.getBottom() + 4, wh = kbH - 14;
+        g.setColour (juce::Colour (0xffd8e8dc));
+        g.fillRect (juce::Rectangle<float> (a.getX(), ky, a.getWidth(), wh));
+        for (int k = 0; k < s5::numKeys; ++k)
+        {
+            const int note = s5::firstKey + k, pc = note % 12;
+            const bool black = pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10;
+            const auto col = juce::Rectangle<float> (keyX (k), ky, keyW(), wh);
+            if (note == orig)
             {
-                const int note = s5::firstKey + k, pc = note % 12;
-                const bool black = pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10;
-                if (black != (pass == 1)) continue;
-                auto r = juce::Rectangle<float> (keyX (k), ky, keyW(), black ? kbH * 0.58f : kbH - 14);
-                g.setColour (note == orig ? gold : black ? juce::Colour (0xff101814) : juce::Colour (0xffd8e8dc));
-                g.fillRect (r.reduced (0.4f, 0.0f));
-                if (pc == 0)
-                {
-                    g.setColour (phos);
-                    g.setFont (mono (10.0f));
-                    g.drawText (noteName (note), juce::Rectangle<float> (keyX (k), ky + kbH - 13, 40, 12), juce::Justification::centredLeft);
-                }
+                g.setColour (gold);
+                g.fillRect (black ? col.withHeight (wh * 0.6f) : col);
             }
+            else if (black)
+            {
+                g.setColour (juce::Colour (0xff101814));
+                g.fillRect (col.withHeight (wh * 0.6f));
+            }
+            if (pc == 0 || pc == 5)   // B|C and E|F: white keys side by side
+            {
+                g.setColour (juce::Colour (0xff6a7a70));
+                g.fillRect (juce::Rectangle<float> (col.getX(), ky, 1.0f, wh));
+            }
+            if (pc == 0)
+            {
+                g.setColour (phos);
+                g.setFont (mono (10.0f));
+                g.drawText (noteName (note), juce::Rectangle<float> (keyX (k), ky + wh + 1, 40, 12), juce::Justification::centredLeft);
+            }
+        }
 
+        g.restoreState();
+        if (visibleKeys < s5::numKeys)   // scroll bar
+        {
+            const float sb = a.getBottom() + kbH + 1;
+            g.setColour (phosLine);
+            g.fillRect (juce::Rectangle<float> (a.getX(), sb, a.getWidth(), 4));
+            g.setColour (phosDim);
+            g.fillRect (juce::Rectangle<float> (a.getX() + a.getWidth() * firstKey / s5::numKeys, sb, a.getWidth() * visibleKeys / s5::numKeys, 4));
+        }
         // Strip of the selected zone
         auto s = getLocalBounds().toFloat().withTrimmedLeft (listW + 10).removeFromBottom (stripH);
         g.setColour (phosBg);
@@ -955,6 +1026,14 @@ struct S5Panel::KeymapView : public juce::Component
     void mouseDown (const juce::MouseEvent& e) override
     {
         drag = {};
+        for (int i = 0; i < 3; ++i)
+            if (zoomButton (i).contains (e.position))
+            {
+                const float centre = firstKey + visibleKeys * 0.5f;
+                if (i == 2) setZoom (s5::numKeys, 0);
+                else setZoom (juce::roundToInt (visibleKeys * (i == 1 ? 0.6f : 1.6f)), centre);
+                return;
+            }
         if (! ed.proc.isPatchKnown (ed.proc.getCurrentPatch()))
             return;
         const auto p = patch();
@@ -1016,7 +1095,7 @@ struct S5Panel::KeymapView : public juce::Component
         while (lo > 1 && p[(size_t) (base + lo - 2)] == (uint8_t) drag.left) --lo;
         while (hi < s5::numKeys - 1 && p[(size_t) (base + hi)] == (uint8_t) drag.right) ++hi;
         // lo: leftmost allowed border (left zone keeps one key), hi: rightmost (right zone keeps one key).
-        const int nb = juce::jlimit (lo, hi, juce::roundToInt ((e.position.x - mapArea().getX()) / keyW()));
+        const int nb = juce::jlimit (lo, hi, juce::roundToInt ((e.position.x - mapArea().getX()) / keyW() + firstKey));
         if (nb == drag.border)
             return;
         if (nb > drag.border)
@@ -1680,7 +1759,7 @@ void S5Panel::paint (juce::Graphics& g)
     g.drawRect (vfd, 2);
     g.setColour (juce::Colour (0xff5cf0c0));
     g.setFont (mono (14.0f));
-    const auto pageName = juce::StringArray { "Tone PRM", "Patch PRM", "PLAY", "Library", "MIDI monitor", "Wave", "Panel" }[page];
+    const auto pageName = juce::StringArray { "Tone PRM", "Patch PRM", "PLAY", "Library", "MIDI monitor", "Wave", "Panel", "Keymap" }[page];
     g.drawText ("EDIT  " + pageName + "   T " + toneLabel (proc, proc.getCurrentTone()) + "   P " + patchLabel (proc, proc.getCurrentPatch()),
                 vfd.reduced (10, 4).removeFromTop (20), juce::Justification::centredLeft, true);
     g.setFont (mono (12.0f));
