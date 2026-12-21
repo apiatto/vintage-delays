@@ -909,11 +909,18 @@ struct S5Panel::RemoteView : public juce::Component, public juce::TooltipClient
 
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
     {
-        if (! onDial (toModel (e.position)) || std::abs (w.deltaY) < 1.0e-6f)
+        // Trackpad momentum is ignored, so the dial stops when the fingers stop; small deltas add up to a step.
+        if (w.isInertial || ! onDial (toModel (e.position)))
             return;
-        const int dir = w.deltaY > 0 ? 1 : -1;
-        dialAngle += dir * juce::degreesToRadians (24.0f);
-        turn (dir);
+        wheelAccum += w.deltaY;
+        const float step = 0.1f;
+        while (std::abs (wheelAccum) >= step)
+        {
+            const int dir = wheelAccum > 0 ? 1 : -1;
+            wheelAccum -= dir * step;
+            dialAngle += dir * juce::degreesToRadians (24.0f);
+            turn (dir);
+        }
         repaint();
     }
 
@@ -924,7 +931,7 @@ struct S5Panel::RemoteView : public juce::Component, public juce::TooltipClient
     std::vector<Key> keys;
     int pressedKey = -1, hoverKey = -1;
     bool draggingDial = false;
-    float dialAngle = 0.0f, lastDragAngle = 0.0f, accum = 0.0f;
+    float dialAngle = 0.0f, lastDragAngle = 0.0f, accum = 0.0f, wheelAccum = 0.0f;
 };
 
 //==============================================================================
