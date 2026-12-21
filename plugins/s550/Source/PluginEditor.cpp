@@ -126,7 +126,9 @@ struct S5Panel::EnvGraph : public juce::Component
             if (i - 1 == G.sus)
                 x += 60.0f;   // the sustain is held
         }
-        G.sx = (r.getWidth() - 20.0f) / juce::jmax (1.0f, x);
+        // While a point is dragged the time scale stays as it was at the click, so the point follows the
+        // mouse (points may then run past the right edge); it fits the width again on release.
+        G.sx = dragPoint > 0 ? startSx : (r.getWidth() - 20.0f) / juce::jmax (1.0f, x);
         G.sy = (r.getHeight() - 18.0f) / 127.0f;
         for (auto& q : raw)
             G.pts.push_back ({ r.getX() + 10.0f + q.x * G.sx, r.getBottom() - 6.0f - q.y * G.sy });
@@ -155,6 +157,7 @@ struct S5Panel::EnvGraph : public juce::Component
         auto r = getLocalBounds().toFloat().reduced (1.0f);
         g.setColour (phosLine);
         g.drawRect (r);
+        g.reduceClipRegion (r.toNearestInt());
         g.setColour (phosDim);
         g.setFont (mono (10.0f));
         g.drawText ("drag points (Shift: level only, Alt: fine)  right click: SUS/END", r.reduced (6, 3), juce::Justification::topRight);
@@ -212,9 +215,12 @@ struct S5Panel::EnvGraph : public juce::Component
             juce::PopupMenu m;
             m.addItem (1, "Sustain at point " + juce::String (n), n - 1 <= G_end && n <= 8, val ("Sus") == n - 1);
             m.addItem (2, "End at point " + juce::String (n), n >= 2 && n - 1 >= val ("Sus"), G_end == n - 1);
+            const int tone = proc.getCurrentTone();
             m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(),
-                             [this, n] (int r)
+                             [this, n, tone] (int r)
                              {
+                                 if (proc.getCurrentTone() != tone || ! toneKnown())
+                                     return;
                                  if (r == 1) proc.setValue (idx ("Sus"), n - 1);
                                  if (r == 2) proc.setValue (idx ("End"), n - 1);
                                  repaint();
@@ -222,7 +228,10 @@ struct S5Panel::EnvGraph : public juce::Component
             return;
         }
         dragTone = proc.getCurrentTone();
-        const auto G = geo();
+        const int grabbed = dragPoint;
+        dragPoint = -1;
+        const auto G = geo();   // the scale as drawn now
+        dragPoint = grabbed;
         startL = val ("L" + juce::String (dragPoint));
         startR = val ("R" + juce::String (dragPoint));
         startSx = G.sx;
