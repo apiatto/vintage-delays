@@ -66,7 +66,8 @@ private:
     juce::TextButton toneSel, patchSel, brushSel;
     juce::TextEditor toneNameEd, patchNameEd;
     juce::Label pointsLabel, patchTonesLabel;
-    juce::TextButton patchToneBtn[4];
+    static constexpr int toneButtons = 12;   // on the TONE page; beyond that the last one opens a menu
+    juce::TextButton patchToneBtn[toneButtons];
     std::vector<int> shownPatchTones;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::LookAndFeel_V4 lnf;

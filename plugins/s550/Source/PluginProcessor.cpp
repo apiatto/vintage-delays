@@ -338,32 +338,37 @@ std::vector<int> S5Processor::patchTones (int patch) const
     if (! isPatchKnown (patch))
         return out;
     const auto p = getPatch (patch);
-    auto add = [&] (int t)
-    {
-        if (t < 0 || t >= s5::numTones || std::find (out.begin(), out.end(), t) != out.end() || out.size() >= 4)
-            return;
-        if (isToneKnown (t))
-        {
-            const auto tone = getTone (t);
-            if (tone[0x47] == 0 && toneName (t).isEmpty())
-                return;
-        }
-        out.push_back (t);
-    };
-    const int mid = 60 - s5::firstKey;
-    add (p[(size_t) (s5::patchKey1 + mid)]);
-    add (p[(size_t) (s5::patchKey2 + mid)]);
-    for (int row = 0; row < 2; ++row)
+    const int km = p[0x0f];
+    const bool second = km >= 1 && km <= 3;
+    for (int row = 0; row < (second ? 2 : 1); ++row)
         for (int k = 0; k < s5::numKeys; ++k)
-            add (p[(size_t) ((row == 0 ? s5::patchKey1 : s5::patchKey2) + k)]);
+        {
+            const int t = p[(size_t) ((row == 0 ? s5::patchKey1 : s5::patchKey2) + k)];
+            if (t < 0 || t >= s5::numTones || std::find (out.begin(), out.end(), t) != out.end())
+                continue;
+            if (isToneKnown (t) && getTone (t)[0x47] == 0 && toneName (t).isEmpty())
+                continue;
+            out.push_back (t);
+        }
+    std::sort (out.begin(), out.end());
     return out;
+}
+
+int S5Processor::middleCTone (int patch) const
+{
+    if (! isPatchKnown (patch))
+        return -1;
+    return getPatch (patch)[(size_t) (s5::patchKey1 + 60 - s5::firstKey)];
 }
 
 void S5Processor::followPatchTone()
 {
-    const auto ts = patchTones (curPatch.load());
-    if (! ts.empty() && std::find (ts.begin(), ts.end(), curTone.load()) == ts.end())
-        selectTone (ts.front());
+    const int patch = curPatch.load();
+    const auto ts = patchTones (patch);
+    if (ts.empty() || std::find (ts.begin(), ts.end(), curTone.load()) != ts.end())
+        return;
+    const int mc = middleCTone (patch);
+    selectTone (std::find (ts.begin(), ts.end(), mc) != ts.end() ? mc : ts.front());
 }
 
 void S5Processor::setToneName (const juce::String& s)

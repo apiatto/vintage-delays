@@ -31,6 +31,7 @@ struct FakeUnit
         name (&patches[0], "D50 Monster", 12);
         name (&tones[0], "0R Xpres", 8);
         name (&tones[9 * 128], "EP Gen.", 8);
+        for (int n = 1; n <= 6; ++n) name (&tones[(size_t) n * 128], "Drum", 8);   // named, used only by the drum-kit test
         tones[0x0c] = 78;            // orig key
         tones[0x25] = (uint8_t) -9;  // fine tune
         tones[0x47] = 127;           // level
@@ -387,6 +388,21 @@ int main()
     // The tone being edited follows the patch: tone 9 is not in patch I-11, its middle C tone (0) is.
     CHECK (proc.patchTones (0).size() == 1 && proc.patchTones (0)[0] == 0);
     CHECK (proc.getCurrentTone() == 0);
+    CHECK (proc.middleCTone (0) == 0);
+
+    // A patch with many tones (a drum kit): all of them, once each, in number order.
+    {
+        for (int i = 0; i < 6; ++i)
+            proc.setKeys (0, 10 + i, 10 + i, 6 - i);
+        const auto ts = proc.patchTones (0);
+        bool sortedUnique = true;
+        for (size_t i = 1; i < ts.size(); ++i)
+            sortedUnique = sortedUnique && ts[i - 1] < ts[i];
+        CHECK (sortedUnique && ts.size() > 4 && std::find (ts.begin(), ts.end(), 6) != ts.end());
+        proc.setKeys (0, 10, 15, 0);   // back as it was
+        tick (300);
+        sink.sent.clear();
+    }
 
     // A slow unit (one DT1 of 139 bytes every 100 ms, 64 tones in 12.8 s) still completes GET ALL.
     {

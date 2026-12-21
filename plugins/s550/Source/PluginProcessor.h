@@ -99,7 +99,10 @@ public:
     void selectPatch (int n);
     // Tones the patch plays, the one on middle C (1st row) first, then the 2nd row there, then the others;
     // empty slots (unnamed tones with level 0) left out. At most 4.
+    // Every tone the patch plays, once each, in tone number order. The 2nd tone row counts only in the
+    // key modes that play it (V-Sw, X-Fade, V-Mix). Empty tones (level 0, no name) are left out.
     std::vector<int> patchTones (int patch) const;
+    int middleCTone (int patch) const;   // the 1st tone at middle C, -1 if the patch is not known
     void setToneName (const juce::String&);
     void setPatchName (const juce::String&);
     void setKey (int row, int key, int tone);   // row 0 = 1st tone, 1 = 2nd tone; key 0-108

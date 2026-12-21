@@ -1556,14 +1556,31 @@ S5Panel::S5Panel (S5Processor& p) : proc (p)
     patchTonesLabel.setColour (juce::Label::textColourId, phosDim);
     patchTonesLabel.setText ("TONES OF THE PATCH (middle C first)", juce::dontSendNotification);
     addChildComponent (patchTonesLabel);
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < toneButtons; ++i)
     {
         auto& b = patchToneBtn[i];
         b.setColour (juce::TextButton::buttonColourId, phosBg);
         b.setColour (juce::TextButton::buttonOnColourId, phos.withAlpha (0.35f));
         b.setColour (juce::TextButton::textColourOffId, phos);
         b.setColour (juce::TextButton::textColourOnId, phosBright);
-        b.onClick = [this, i] { if (i < (int) shownPatchTones.size()) proc.selectTone (shownPatchTones[(size_t) i]); };
+        b.onClick = [this, i]
+        {
+            const int n = (int) shownPatchTones.size();
+            if (i == toneButtons - 1 && n > toneButtons)
+            {
+                juce::PopupMenu m;
+                for (int k = toneButtons - 1; k < n; ++k)
+                {
+                    const int tt = shownPatchTones[(size_t) k];
+                    m.addItem (tt + 1, toneLabel (proc, tt), true, tt == proc.getCurrentTone());
+                }
+                m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&patchToneBtn[i]),
+                                 [this] (int r) { if (r > 0) proc.selectTone (r - 1); });
+                return;
+            }
+            if (i < n)
+                proc.selectTone (shownPatchTones[(size_t) i]);
+        };
         addChildComponent (b);
     }
 
@@ -1703,7 +1720,7 @@ void S5Panel::showPage (int pg)
     toneNameEd.setVisible (pg == tonePage);
     pointsLabel.setVisible (pg == tonePage);
     patchTonesLabel.setVisible (pg == tonePage);
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < toneButtons; ++i)
         patchToneBtn[i].setVisible (pg == tonePage && i < (int) shownPatchTones.size());
     tvfGraph->setVisible (pg == tonePage);
     tvaGraph->setVisible (pg == tonePage);
@@ -1769,15 +1786,21 @@ void S5Panel::resized()
         layoutGrid ({ f.begin(), f.begin() + 9 }, b0, 1, 19);
 
         auto b1 = boxes[tonePage][1].reduced (10).withTrimmedTop (18);
-        pointsLabel.setBounds (b1.removeFromTop (84));
+        pointsLabel.setBounds (b1.removeFromTop (80));
         patchTonesLabel.setBounds (b1.removeFromTop (16));
         {
-            auto row = b1.removeFromTop (24);
-            const int w = (row.getWidth() - 3 * 4) / 4;
-            for (int i = 0; i < 4; ++i)
+            // Up to 12 tones, 4 per row; rows only as many as needed.
+            const int n = juce::jmax (1, (int) shownPatchTones.size()), rowsNeeded = juce::jmin (3, (n + 3) / 4);
+            for (int rr = 0; rr < 3; ++rr)
             {
-                patchToneBtn[i].setBounds (row.removeFromLeft (w));
-                row.removeFromLeft (4);
+                auto row = rr < rowsNeeded ? b1.removeFromTop (22) : juce::Rectangle<int>();
+                if (rr < rowsNeeded) b1.removeFromTop (2);
+                const int w = (row.getWidth() - 3 * 4) / 4;
+                for (int c = 0; c < 4; ++c)
+                {
+                    patchToneBtn[rr * 4 + c].setBounds (row.removeFromLeft (w));
+                    row.removeFromLeft (4);
+                }
             }
         }
         b1.removeFromTop (6);
@@ -1991,14 +2014,27 @@ void S5Panel::refresh()
         << "Length " << point (0x66) << "\n"
         << "Samples counted inside the wave bank.\nWAVE page: READ WAVE shows the samples.";
     pointsLabel.setText (txt, juce::dontSendNotification);
+    const auto oldCount = shownPatchTones.size();
     shownPatchTones = proc.patchTones (p);
-    patchTonesLabel.setText ("TONES OF PATCH " + juce::String (s5::patchName (p)) + " (middle C first)", juce::dontSendNotification);
-    for (int i = 0; i < 4; ++i)
+    patchTonesLabel.setText ("TONES OF PATCH " + juce::String (s5::patchName (p)) + " (" + juce::String ((int) shownPatchTones.size()) + ")",
+                             juce::dontSendNotification);
+    if (shownPatchTones.size() != oldCount)
+        resized();
+    for (int i = 0; i < toneButtons; ++i)
     {
         auto& b = patchToneBtn[i];
-        const bool has = i < (int) shownPatchTones.size();
+        const int n = (int) shownPatchTones.size();
+        const bool has = i < n;
         b.setVisible (page == tonePage && has);
-        if (has)
+        if (i == toneButtons - 1 && n > toneButtons)
+        {
+            bool curInMore = false;
+            for (int k = toneButtons - 1; k < n; ++k)
+                curInMore = curInMore || shownPatchTones[(size_t) k] == t;
+            b.setButtonText ("+" + juce::String (n - toneButtons + 1) + " more  v");
+            b.setToggleState (curInMore, juce::dontSendNotification);
+        }
+        else if (has)
         {
             const int tt = shownPatchTones[(size_t) i];
             b.setButtonText (juce::String (s5::toneName (tt)) + " " + proc.toneName (tt));
