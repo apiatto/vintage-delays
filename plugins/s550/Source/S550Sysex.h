@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -370,6 +371,14 @@ inline const std::vector<Param>& toneParams()
 }
 
 // Function block (read-only in v0.1): byte offsets.
+// Envelope graphs: the time drawn for a segment grows as its rate (1-127) falls; and back, clamped to 1-127.
+inline float envSegLen (int rate) { return 132.0f - (float) (rate < 1 ? 1 : rate > 127 ? 127 : rate); }
+inline int envRateForLength (float len)
+{
+    const int r = (int) std::lround (132.0f - len);
+    return r < 1 ? 1 : r > 127 ? 127 : r;
+}
+
 constexpr int fnMasterTune = 0x00, fnVoiceMode = 0x10, fnMultiCh = 0x11, fnMultiPatch = 0x19,
               fnKbdDisplay = 0x2a, fnMultiLevel = 0x2b, fnLabel1 = 0x33, fnExtCtrl = 0x73, fnLabel2 = 0x133;
 constexpr int fnLabelLen = 60;

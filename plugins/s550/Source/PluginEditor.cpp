@@ -106,47 +106,156 @@ struct S5Panel::EnvGraph : public juce::Component
 {
     EnvGraph (S5Processor& p, juce::String pre) : proc (p), prefix (std::move (pre)) {}
 
-    int val (const juce::String& id) const { return proc.getValue (S5Processor::paramIndex ("t_" + prefix + id)); }
+    int idx (const juce::String& id) const { return S5Processor::paramIndex ("t_" + prefix + id); }
+    int val (const juce::String& id) const { return proc.getValue (idx (id)); }
+
+    // Points 1..end+1 of the envelope in screen coordinates. Time of a segment grows as its rate falls.
+    struct Geo { std::vector<juce::Point<float>> pts; float sx, sy; int sus, end; };
+    Geo geo() const
+    {
+        Geo G;
+        auto r = getLocalBounds().toFloat().reduced (1.0f);
+        G.sus = val ("Sus");
+        G.end = juce::jlimit (1, 7, val ("End"));
+        std::vector<juce::Point<float>> raw { { 0.0f, 0.0f } };
+        float x = 0.0f;
+        for (int i = 1; i <= G.end + 1 && i <= 8; ++i)
+        {
+            x += segLen (val ("R" + juce::String (i)));
+            raw.push_back ({ x, (float) val ("L" + juce::String (i)) });
+            if (i - 1 == G.sus)
+                x += 60.0f;   // the sustain is held
+        }
+        G.sx = (r.getWidth() - 20.0f) / juce::jmax (1.0f, x);
+        G.sy = (r.getHeight() - 18.0f) / 127.0f;
+        for (auto& q : raw)
+            G.pts.push_back ({ r.getX() + 10.0f + q.x * G.sx, r.getBottom() - 6.0f - q.y * G.sy });
+        return G;
+    }
+    static float segLen (int rate) { return s5::envSegLen (rate); }
+    static int rateForLength (float len) { return s5::envRateForLength (len); }
+
+    // Nearest point within 10 px; on a tie (fast rates put points on top of each other) the later one.
+    int pointAt (juce::Point<float> m) const
+    {
+        const auto G = geo();
+        int best = -1;
+        float bestD = 10.0f;
+        for (size_t i = 1; i < G.pts.size(); ++i)
+        {
+            const float d = G.pts[i].getDistanceFrom (m);
+            if (d <= bestD) { bestD = d; best = (int) i; }
+        }
+        return best;
+    }
+    bool toneKnown() const { return proc.isToneKnown (proc.getCurrentTone()); }
 
     void paint (juce::Graphics& g) override
     {
         auto r = getLocalBounds().toFloat().reduced (1.0f);
         g.setColour (phosLine);
         g.drawRect (r);
-        const int sus = val ("Sus"), end = juce::jlimit (1, 7, val ("End"));
-        std::vector<juce::Point<float>> pts;
-        float x = 0.0f;
-        pts.push_back ({ 0.0f, 0.0f });
-        for (int i = 1; i <= end + 1 && i <= 8; ++i)
-        {
-            const int rate = juce::jmax (1, val ("R" + juce::String (i)));
-            x += 128.0f - (float) rate + 4.0f;   // time grows as the rate falls
-            pts.push_back ({ x, (float) val ("L" + juce::String (i)) });
-            if (i - 1 == sus)
-                x += 60.0f;                       // the sustain is held
-        }
-        const float sx = (r.getWidth() - 20.0f) / juce::jmax (1.0f, x), sy = (r.getHeight() - 18.0f) / 127.0f;
+        g.setColour (phosDim);
+        g.setFont (mono (10.0f));
+        g.drawText ("drag points (Shift: level only, Alt: fine)  right click: SUS/END", r.reduced (6, 3), juce::Justification::topRight);
+        const auto G = geo();
         juce::Path path;
-        for (size_t i = 0; i < pts.size(); ++i)
+        for (size_t i = 0; i < G.pts.size(); ++i)
         {
-            const juce::Point<float> p (r.getX() + 10.0f + pts[i].x * sx, r.getBottom() - 6.0f - pts[i].y * sy);
+            const auto p = G.pts[i];
             if (i == 0) path.startNewSubPath (p); else path.lineTo (p);
-            if (i > 0)
-            {
-                const bool isSus = (int) i - 1 == sus;
-                g.setColour (phos);
-                if (isSus) g.drawEllipse (p.x - 4, p.y - 4, 8, 8, 1.5f); else g.fillEllipse (p.x - 3, p.y - 3, 6, 6);
-                g.setFont (mono (10.0f));
-                g.drawText (juce::String ((int) i) + (isSus ? " SUS" : "") + ((int) i - 1 == end ? " END" : ""),
-                            (int) p.x - 20, (int) p.y - 16, 60, 12, juce::Justification::centredLeft);
-            }
         }
         g.setColour (phos);
         g.strokePath (path, juce::PathStrokeType (2.0f));
+        for (size_t i = 1; i < G.pts.size(); ++i)
+        {
+            const auto p = G.pts[i];
+            const bool isSus = (int) i - 1 == G.sus, active = (int) i == dragPoint || (int) i == hoverPoint;
+            g.setColour (active ? juce::Colour (0xffe0b040) : phos);
+            const float rad = active ? 5.0f : 3.0f;
+            if (isSus) g.drawEllipse (p.x - rad - 1, p.y - rad - 1, 2 * rad + 2, 2 * rad + 2, 1.5f);
+            else g.fillEllipse (p.x - rad, p.y - rad, 2 * rad, 2 * rad);
+            g.setFont (mono (10.0f));
+            juce::String t = juce::String ((int) i) + (isSus ? " SUS" : "") + ((int) i - 1 == G.end ? " END" : "");
+            if (active)
+                t << "  L" << val ("L" + juce::String ((int) i)) << " R" << val ("R" + juce::String ((int) i));
+            const float tx = juce::jmin (p.x - 20.0f, (float) getWidth() - 110.0f);
+            g.drawText (t, (int) tx, (int) juce::jmax (2.0f, p.y - 16), 110, 12, juce::Justification::centredLeft);
+        }
     }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        const int h = pointAt (e.position);
+        if (h != hoverPoint) { hoverPoint = h; repaint(); }
+        setMouseCursor (h > 0 ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::NormalCursor);
+    }
+    void mouseExit (const juce::MouseEvent&) override { hoverPoint = -1; repaint(); }
+
+    // Drag a point: up/down = its level, left/right = the time of the segment before it (its rate).
+    // Shift locks the time and changes only the level.
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        dragPoint = pointAt (e.position);
+        if (dragPoint < 0)
+            return;
+        if (! toneKnown())
+        {
+            dragPoint = -1;
+            return;
+        }
+        if (e.mods.isPopupMenu())
+        {
+            // Sustain and end points (stored 0-based: point n = value n-1). Sustain never after the end.
+            const int n = dragPoint, G_end = juce::jlimit (1, 7, val ("End"));
+            dragPoint = -1;
+            juce::PopupMenu m;
+            m.addItem (1, "Sustain at point " + juce::String (n), n - 1 <= G_end && n <= 8, val ("Sus") == n - 1);
+            m.addItem (2, "End at point " + juce::String (n), n >= 2 && n - 1 >= val ("Sus"), G_end == n - 1);
+            m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(),
+                             [this, n] (int r)
+                             {
+                                 if (r == 1) proc.setValue (idx ("Sus"), n - 1);
+                                 if (r == 2) proc.setValue (idx ("End"), n - 1);
+                                 repaint();
+                             });
+            return;
+        }
+        dragTone = proc.getCurrentTone();
+        const auto G = geo();
+        startL = val ("L" + juce::String (dragPoint));
+        startR = val ("R" + juce::String (dragPoint));
+        startSx = G.sx;
+        startSy = G.sy;
+    }
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (dragPoint < 0 || proc.getCurrentTone() != dragTone)
+        {
+            dragPoint = -1;
+            return;
+        }
+        const auto d = e.position - e.mouseDownPosition;
+        // Alt: fine moves (a quarter of the mouse travel).
+        const float fine = e.mods.isAltDown() ? 0.25f : 1.0f;
+        const int L = juce::jlimit (0, 127, juce::roundToInt ((float) startL - fine * d.y / startSy));
+        const juce::String li = "L" + juce::String (dragPoint), ri = "R" + juce::String (dragPoint);
+        if (L != val (li))
+            proc.setValue (idx (li), L);
+        if (! e.mods.isShiftDown())
+        {
+            const int R = rateForLength (segLen (startR) + fine * d.x / startSx);
+            if (R != val (ri))
+                proc.setValue (idx (ri), R);
+        }
+        repaint();
+    }
+    void mouseUp (const juce::MouseEvent&) override { dragPoint = -1; repaint(); }
 
     S5Processor& proc;
     juce::String prefix;
+    int dragPoint = -1, hoverPoint = -1, startL = 0, startR = 1, dragTone = -1;
+    float startSx = 1.0f, startSy = 1.0f;
 };
 
 //==============================================================================

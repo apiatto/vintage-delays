@@ -109,6 +109,16 @@ int main()
     tick (200);
     CHECK (sink.sent.empty());
     CHECK (idx ("t_tvfCutoff") >= 0 && idx ("p_keyMode") >= 0 && idx ("t_startPoint") < 0);
+    // Envelope graph geometry: rate <-> drawn length round trip, clamped to 1-127.
+    {
+        bool rt = true;
+        for (int r = 1; r <= 127; ++r)
+            rt = rt && s5::envRateForLength (s5::envSegLen (r)) == r;
+        CHECK (rt);
+        CHECK (s5::envRateForLength (1000.0f) == 1 && s5::envRateForLength (-50.0f) == 127);
+        CHECK (s5::envSegLen (0) == s5::envSegLen (1) && s5::envSegLen (127) > 0.0f);
+        CHECK (idx ("t_tvfL8") >= 0 && idx ("t_tvaR8") >= 0 && idx ("t_tvfSus") >= 0 && idx ("t_tvaEnd") >= 0);
+    }
 
     // GET: tone and patch being edited.
     proc.requestCurrent();
