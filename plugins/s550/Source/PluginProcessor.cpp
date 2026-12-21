@@ -685,7 +685,13 @@ bool S5Processor::isExecuteArmed() const
     return executeArmedUntil.load() >= 0.0 && now() <= executeArmedUntil.load();
 }
 
-void S5Processor::pressPanelKey (PanelKey k)
+int S5Processor::queuedPanelSteps() const
+{
+    const juce::ScopedLock sl (queueLock);
+    return (int) std::count_if (outQueue.begin(), outQueue.end(), [] (const Out& q) { return q.panelStep; });
+}
+
+bool S5Processor::pressPanelKey (PanelKey k)
 {
     // A key queued behind a read would reach the unit later, on a screen the user no longer sees.
     if (isBusy())
@@ -693,7 +699,7 @@ void S5Processor::pressPanelKey (PanelKey k)
         if (k == keyExecute)
             executeArmedUntil = -1.0;
         status ("Panel key not sent: wait for the reading from the S-550 to finish");
-        return;
+        return false;
     }
     if (k == keyExecute)
     {
@@ -706,37 +712,43 @@ void S5Processor::pressPanelKey (PanelKey k)
         {
             executeArmedUntil = -1.0;
             status ("EXECUTE not sent: other messages are still going to the S-550, try again");
-            return;
+            return false;
         }
         if (! isExecuteArmed())
         {
             executeArmedUntil = -1.0;
             status ("EXECUTE not sent: press ARM first (it confirms what the S-550 screen asks, disk included)");
-            return;
+            return false;
         }
         executeArmedUntil = -1.0;
     }
     if (! isOutputOpen())
     {
         status ("No MIDI output: choose the S-550 port in SETUP");
-        return;
+        return false;
     }
     const auto kb = panelBytes (k);
-    auto send = [this] (uint8_t cat, uint8_t code, double gap)
+    if (kb.release != 0 && queuedPanelSteps() >= maxQueuedPanelSteps)
+        return false;
+    auto make = [this] (uint8_t cat, uint8_t code, double gap, bool step)
     {
         const uint8_t d[2] = { cat, code };
         Out o;
         o.msg = s5::dataMessage (deviceId.load(), s5::DT1, s5::swBase, d, 2);
         o.gapMs = gap;   // key -1: every press is sent, none replaces another
-        push (std::move (o));
+        o.panelStep = step;
+        return o;
     };
     if (kb.release != 0)
     {
-        send (kb.cat, kb.code, 50.0);
-        send (kb.cat, kb.release, gapAfterDt1Ms);
+        // Press and release go in together, so a release always follows its press.
+        const juce::ScopedLock sl (queueLock);
+        outQueue.push_back (make (kb.cat, kb.code, 50.0, true));
+        outQueue.push_back (make (kb.cat, kb.release, gapAfterDt1Ms, false));
     }
     else
-        send (kb.cat, kb.code, gapAfterDt1Ms);
+        push (make (kb.cat, kb.code, gapAfterDt1Ms, false));
+    return true;
 }
 
 bool S5Processor::isPanelKeyWrite (const s5::Parsed& p)

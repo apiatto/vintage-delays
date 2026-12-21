@@ -292,6 +292,23 @@ int main()
         CHECK (! S5Processor::isPanelKeyWrite (parsed (s5::dataMessage (0, s5::DT1, s5::swBase, bad3, 3))));
         CHECK (S5Processor::isPanelKeyWrite (parsed (mode)));
 
+        // Dial: INC/DEC presses beyond the cap are dropped, each press is followed by its release.
+        sink.sent.clear();
+        int accepted = 0;
+        for (int i = 0; i < 6; ++i)
+            accepted += proc.pressPanelKey (S5Processor::keyInc) ? 1 : 0;
+        CHECK (accepted == S5Processor::maxQueuedPanelSteps);
+        CHECK (proc.queuedPanelSteps() == S5Processor::maxQueuedPanelSteps);
+        tick (600);
+        CHECK ((int) sink.sent.size() == 2 * S5Processor::maxQueuedPanelSteps);
+        bool paired = sink.sent.size() % 2 == 0;
+        for (size_t i = 0; paired && i + 1 < sink.sent.size(); i += 2)
+            paired = sink.sent[i][10] == 0x04 && sink.sent[i + 1][10] == 0x0c;
+        CHECK (paired);
+        CHECK (proc.queuedPanelSteps() == 0);
+        CHECK (proc.pressPanelKey (S5Processor::keyDec));
+        tick (200);
+
         // EXECUTE: nothing without ARM, one press per ARM, ARM expires.
         sink.sent.clear();
         proc.setNowForTest (t);

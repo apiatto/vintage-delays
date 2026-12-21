@@ -28,6 +28,7 @@ public:
     struct MultiView;
     struct MonitorView;
     struct WaveView;
+    struct RemoteView;
 
 private:
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
@@ -52,9 +53,10 @@ private:
     std::unique_ptr<WaveView> waveView;
     juce::TextButton readWaveBtn { "READ WAVE" }, waveZoomBtn { "ZOOM: LOOP" }, restorePointsBtn { "RESTORE POINTS" };
     juce::TextButton nudgeBtn[4];
-    juce::TextButton panelBtn[11];
+    std::unique_ptr<RemoteView> remoteView;
     juce::Label panelHint;
-    juce::TextButton armExecuteBtn { "ARM EXECUTE" };
+    bool remoteArmed = false;
+    juce::TooltipWindow tooltips { this, 600 };
     bool keyPressed (const juce::KeyPress&) override;
 
     juce::TextButton getBtn { "GET" }, getAllBtn { "GET ALL" }, sendToneBtn { "SEND TONE" }, sendPatchBtn { "SEND PATCH" },

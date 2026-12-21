@@ -118,7 +118,12 @@ public:
     // Virtual front panel (remote keys, as found by audiocontrol.org on the S-330): DT1 of two raw bytes
     // [category, code] at 00 04 00 00. INC/DEC are a press and a release 50 ms apart.
     enum PanelKey { keyRight, keyLeft, keyUp, keyDown, keyMode, keyMenu, keySub, keyCom, keyExecute, keyInc, keyDec };
-    void pressPanelKey (PanelKey);
+    // Returns false when the key was not sent (no output, a read running, EXECUTE not armed, too many steps queued).
+    bool pressPanelKey (PanelKey);
+    // INC/DEC presses still waiting to go out: the dial stops adding steps beyond this, so the value
+    // does not keep moving after the user stops turning it.
+    static constexpr int maxQueuedPanelSteps = 3;
+    int queuedPanelSteps() const;
     // EXECUTE can confirm disk operations on the unit: it is sent only when armed first.
     // Arming lasts executeArmMs and ends with the first EXECUTE sent.
     static constexpr double executeArmMs = 5000.0;
@@ -185,6 +190,7 @@ private:
         int expectNibbles = 0;
         double timeoutMs = 0.0;
         double gapMs = gapAfterDt1Ms;   // silence after this message
+        bool panelStep = false;         // an INC/DEC press (not its release)
     };
     void push (Out);
     void queueBytes (uint32_t blockAddr, int byteOffset, const uint8_t* bytes, int n, bool live);

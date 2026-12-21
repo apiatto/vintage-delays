@@ -674,6 +674,260 @@ struct S5Panel::WaveView : public juce::Component
 };
 
 //==============================================================================
+// PANEL page: a drawing of the RC-100 remote controller (redrawn, no photo or logo), in the coordinates of a
+// 1152 x 639 front view, scaled to fit. Only keys with a known remote code are active; the others are drawn
+// dimmed and send nothing. MODE (not on the RC-100) and ARM EXECUTE are editor keys, marked as such.
+struct S5Panel::RemoteView : public juce::Component, public juce::TooltipClient
+{
+    static constexpr float MW = 1152.0f, MH = 639.0f;
+    enum { inactive = -1, modeKey = -2, armKey = -3 };
+    struct Key { const char* label; const char* sub; float cx, cy, w; int action; bool redLabel; const char* tip; };
+
+    explicit RemoteView (S5Panel& e) : ed (e)
+    {
+        using P = S5Processor;
+        const char* none = "No known remote code for this key on the S-550: drawn only, it sends nothing.";
+        keys = {
+            { "MODE", "", 113, 62, 66, modeKey, false, "Editor key (not on the RC-100): opens the S-550 mode menu." },
+            { "PLAY", "", 113, 130, 66, inactive, false, none }, { "EDIT", "", 197, 130, 66, inactive, false, none },
+            { "DISK", "", 280, 130, 66, inactive, false, none }, { "MIDI", "", 364, 130, 66, inactive, false, none },
+            { "FUNC", "", 448, 130, 66, inactive, false, none }, { "UTILITY", "", 531, 130, 66, inactive, false, none },
+            { "F.1", "", 614, 130, 66, inactive, true, none }, { "F.2", "", 697, 130, 66, inactive, true, none },
+            { "F.3", "", 780, 130, 66, inactive, true, none },
+            { "MENU", "", 112, 241, 66, P::keyMenu, false, "MENU" }, { "COMMAND", "", 195, 241, 66, P::keyCom, false, "COMMAND" },
+            { "SUB MENU", "", 112, 315, 66, P::keySub, false, "SUB MENU" },
+            { "EXECUTE", "", 195, 315, 66, P::keyExecute, false, "EXECUTE: confirms what the S-550 screen asks, disk operations included. Press ARM first." },
+            { "ARM", "", 195, 389, 66, armKey, true, "Editor key: arms EXECUTE for 5 s, for one press." },
+            { "REC", "", 111, 389, 66, inactive, true, none }, { "START/STOP", "", 152, 462, 150, inactive, true, none },
+            { "INS", "", 361, 241, 66, inactive, false, none }, { "DEL", "", 444, 241, 66, inactive, false, none },
+            { "", "", 403, 315, 150, P::keyUp, false, "Cursor up" },
+            { "", "", 360, 389, 66, P::keyLeft, false, "Cursor left" }, { "", "", 443, 389, 66, P::keyRight, false, "Cursor right" },
+            { "", "", 401, 462, 150, P::keyDown, false, "Cursor down" },
+            { "7", "STU", 611, 241, 66, inactive, false, none }, { "8", "VWX", 694, 241, 66, inactive, false, none },
+            { "9", "YZ/", 777, 241, 66, inactive, false, none }, { "4", "JKL", 611, 315, 66, inactive, false, none },
+            { "5", "MNO", 694, 315, 66, inactive, false, none }, { "6", "PQR", 777, 315, 66, inactive, false, none },
+            { "1", "ABC", 611, 389, 66, inactive, false, none }, { "2", "DEF", 694, 389, 66, inactive, false, none },
+            { "3", "GHI", 777, 389, 66, inactive, false, none }, { "0", "-+*", 607, 462, 66, inactive, false, none },
+            { "ENTER", "SPACE", 734, 462, 152, inactive, false, none },
+            { "DEC", "NO", 944, 463, 66, P::keyDec, false, "DEC / NO" }, { "INC", "YES", 1029, 463, 66, P::keyInc, false, "INC / YES" },
+        };
+        setRepaintsOnMouseActivity (true);
+    }
+
+    juce::AffineTransform toView() const
+    {
+        const float s = juce::jmin (getWidth() / MW, getHeight() / MH);
+        return juce::AffineTransform::scale (s).translated ((getWidth() - MW * s) * 0.5f, (getHeight() - MH * s) * 0.5f);
+    }
+    juce::Point<float> toModel (juce::Point<float> p) const { return p.transformedBy (toView().inverted()); }
+    static juce::Rectangle<float> keyRect (const Key& k) { return { k.cx - k.w * 0.5f, k.cy - 12.0f, k.w, 24.0f }; }
+    static constexpr float dialX = 990, dialY = 315, dialR = 90;
+
+    int keyAt (juce::Point<float> m) const
+    {
+        for (size_t i = 0; i < keys.size(); ++i)
+            if (keyRect (keys[i]).expanded (3).contains (m))
+                return (int) i;
+        return -1;
+    }
+    bool onDial (juce::Point<float> m) const { return m.getDistanceFrom ({ dialX, dialY }) <= dialR; }
+
+    juce::String getTooltip() override
+    {
+        const auto m = toModel (getMouseXYRelative().toFloat());
+        if (onDial (m))
+            return "Alpha dial: drag around it or use the mouse wheel over it (clockwise = INC). At most "
+                   + juce::String (S5Processor::maxQueuedPanelSteps) + " steps wait at a time.";
+        const int k = keyAt (m);
+        return k >= 0 ? juce::String (keys[(size_t) k].tip) : juce::String();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.addTransform (toView());
+        const juce::Colour body (0xff101820), white (0xffe8ecef), red (0xffe06050), blue (0xff3a9fe0);
+        g.setColour (body);
+        g.fillRoundedRectangle (0, 0, MW, MH, 18.0f);
+        g.setColour (juce::Colour (0xff2a333d));
+        g.drawRoundedRectangle (1, 1, MW - 2, MH - 2, 18.0f, 2.0f);
+        g.fillRect (30.0f, 177.0f, MW - 60.0f, 1.5f);
+        for (float x = 40; x < MW - 40; x += 9)   // ribbed strip
+        {
+            g.setColour (juce::Colour (0xff1c2630));
+            g.fillRect (x, 550.0f, 4.0f, 65.0f);
+        }
+        g.setColour (blue);
+        g.setFont (juce::Font (juce::FontOptions (30.0f, juce::Font::bold)));
+        g.drawText ("S-550", juce::Rectangle<float> (900, 45, 188, 40), juce::Justification::centredLeft);
+        g.setFont (juce::Font (juce::FontOptions (17.0f, juce::Font::bold)));
+        g.drawText ("REMOTE", juce::Rectangle<float> (900, 88, 188, 22), juce::Justification::centredLeft);
+        g.drawText ("CONTROLLER", juce::Rectangle<float> (900, 110, 188, 22), juce::Justification::centredLeft);
+
+        // MODE: an editor key, in a dashed frame.
+        {
+            const float dash[] = { 5.0f, 4.0f };
+            juce::Path frame;
+            frame.addRoundedRectangle (juce::Rectangle<float> (64, 22, 230, 62), 6.0f);
+            juce::Path dashed;
+            juce::PathStrokeType (1.2f).createDashedStroke (dashed, frame, dash, 2);
+            g.setColour (juce::Colour (0xffd0a040));
+            g.fillPath (dashed);
+            g.setFont (juce::Font (juce::FontOptions (12.0f)));
+            g.drawText ("editor key", juce::Rectangle<float> (152, 50, 130, 24), juce::Justification::centredLeft);
+        }
+
+        const bool armed = ed.proc.isExecuteArmed();
+        for (size_t i = 0; i < keys.size(); ++i)
+        {
+            const auto& k = keys[i];
+            const bool active = k.action != inactive;
+            const auto r = keyRect (k);
+            const float a = active ? 1.0f : 0.35f;
+            const bool down = (int) i == pressedKey, lit = (k.action == armKey && armed);
+            juce::Colour face = lit ? juce::Colour (0xffc03030) : juce::Colour (down ? 0xff5a646e : 0xff3a424b);
+            if (k.action == S5Processor::keyExecute)
+                face = down ? juce::Colour (0xff7a2a2a) : juce::Colour (0xff5a2020);
+            g.setColour (juce::Colour (0xff05080b).withAlpha (a));
+            g.fillRoundedRectangle (r.translated (0, 2.5f), 3.0f);
+            g.setColour (face.withMultipliedAlpha (a));
+            g.fillRoundedRectangle (r, 3.0f);
+            g.setColour (juce::Colours::white.withAlpha (0.18f * a));
+            g.fillRect (r.reduced (3, 0).withHeight (1.5f).translated (0, 1.5f));
+            if (active && isMouseOver() && (int) i == hoverKey)
+            {
+                g.setColour (white.withAlpha (0.6f));
+                g.drawRoundedRectangle (r.expanded (1.5f), 4.0f, 1.0f);
+            }
+            // Arrows on the cursor keys
+            if (k.label[0] == 0)
+            {
+                juce::Path arrow;
+                const float cx = k.cx, cy = k.cy;
+                if (k.action == S5Processor::keyUp)    arrow.addTriangle (cx - 8, cy + 5, cx + 8, cy + 5, cx, cy - 6);
+                if (k.action == S5Processor::keyDown)  arrow.addTriangle (cx - 8, cy - 5, cx + 8, cy - 5, cx, cy + 6);
+                if (k.action == S5Processor::keyLeft)  arrow.addTriangle (cx + 5, cy - 8, cx + 5, cy + 8, cx - 6, cy);
+                if (k.action == S5Processor::keyRight) arrow.addTriangle (cx - 5, cy - 8, cx - 5, cy + 8, cx + 6, cy);
+                g.setColour (white);
+                g.fillPath (arrow);
+            }
+            const auto lab = juce::Rectangle<float> (r.getX() - 10, r.getY() - 22, r.getWidth() + 20, 18);
+            g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
+            if (k.sub[0] != 0)
+            {
+                g.setColour (white.withAlpha (a));
+                g.drawText (k.label, lab.withTrimmedLeft (10), juce::Justification::centredLeft);
+                g.setColour (red.withAlpha (a));
+                g.drawText (k.sub, lab.withTrimmedRight (10), juce::Justification::centredRight);
+            }
+            else
+            {
+                g.setColour ((k.redLabel ? red : white).withAlpha (a));
+                g.drawText (k.label, lab, juce::Justification::centred);
+            }
+        }
+
+        // Alpha dial
+        g.setColour (white);
+        g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
+        g.drawText (juce::String::fromUTF8 ("\xce\xb1-DIAL"), juce::Rectangle<float> (dialX - 60, dialY - dialR - 30, 120, 18), juce::Justification::centred);
+        g.setColour (juce::Colour (0xff05080b));
+        g.fillEllipse (dialX - dialR - 4, dialY - dialR - 1, 2 * dialR + 8, 2 * dialR + 8);
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff4a535c), dialX - 40, dialY - 60, juce::Colour (0xff1d242b), dialX + 60, dialY + 80, true));
+        g.fillEllipse (dialX - dialR, dialY - dialR, 2 * dialR, 2 * dialR);
+        g.setColour (juce::Colour (0xff6a747e));
+        g.drawEllipse (dialX - dialR, dialY - dialR, 2 * dialR, 2 * dialR, 1.5f);
+        const float base = std::atan2 (268.0f - dialY, 1010.0f - dialX), dist = std::hypot (1010.0f - dialX, 268.0f - dialY);
+        const float da = base + dialAngle;
+        const float px = dialX + dist * std::cos (da), py = dialY + dist * std::sin (da);
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff181e24), px - 15, py - 15, juce::Colour (0xff3d464f), px + 15, py + 15, false));
+        g.fillEllipse (px - 27, py - 27, 54, 54);
+    }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        const int k = keyAt (toModel (e.position));
+        const int h = k >= 0 && keys[(size_t) k].action != inactive ? k : -1;
+        if (h != hoverKey) { hoverKey = h; repaint(); }
+        setMouseCursor (h >= 0 || onDial (toModel (e.position)) ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+    }
+    void mouseExit (const juce::MouseEvent&) override { hoverKey = -1; repaint(); }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        ed.grabKeyboardFocus();
+        const auto m = toModel (e.position);
+        if (onDial (m))
+        {
+            draggingDial = true;
+            lastDragAngle = std::atan2 (m.y - dialY, m.x - dialX);
+            accum = 0.0f;
+            return;
+        }
+        const int k = keyAt (m);
+        if (k < 0 || keys[(size_t) k].action == inactive)
+            return;
+        pressedKey = k;
+        repaint();
+        const int act = keys[(size_t) k].action;
+        if (act == armKey)
+            ed.proc.armExecute (! ed.proc.isExecuteArmed());
+        else if (act == modeKey)
+            ed.proc.pressPanelKey (S5Processor::keyMode);
+        else
+            ed.proc.pressPanelKey ((S5Processor::PanelKey) act);
+    }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (! draggingDial)
+            return;
+        const auto m = toModel (e.position);
+        if (m.getDistanceFrom ({ dialX, dialY }) < 12.0f)
+            return;   // too near the centre to tell the direction
+        const float ang = std::atan2 (m.y - dialY, m.x - dialX);
+        float d = ang - lastDragAngle;
+        if (d > juce::MathConstants<float>::pi)  d -= juce::MathConstants<float>::twoPi;
+        if (d < -juce::MathConstants<float>::pi) d += juce::MathConstants<float>::twoPi;
+        lastDragAngle = ang;
+        dialAngle += d;
+        accum += d;
+        const float step = juce::degreesToRadians (24.0f);
+        while (std::abs (accum) >= step)
+        {
+            turn (accum > 0 ? 1 : -1);
+            accum -= accum > 0 ? step : -step;
+        }
+        repaint();
+    }
+
+    void mouseUp (const juce::MouseEvent&) override
+    {
+        draggingDial = false;
+        pressedKey = -1;
+        repaint();
+    }
+
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
+    {
+        if (! onDial (toModel (e.position)) || std::abs (w.deltaY) < 1.0e-6f)
+            return;
+        const int dir = w.deltaY > 0 ? 1 : -1;
+        dialAngle += dir * juce::degreesToRadians (24.0f);
+        turn (dir);
+        repaint();
+    }
+
+    // One dial step: clockwise (screen y down, so a positive angle) = INC. Steps beyond the queue cap are dropped.
+    void turn (int dir) { ed.proc.pressPanelKey (dir > 0 ? S5Processor::keyInc : S5Processor::keyDec); }
+
+    S5Panel& ed;
+    std::vector<Key> keys;
+    int pressedKey = -1, hoverKey = -1;
+    bool draggingDial = false;
+    float dialAngle = 0.0f, lastDragAngle = 0.0f, accum = 0.0f;
+};
+
+//==============================================================================
 
 S5Panel::S5Panel (S5Processor& p) : proc (p)
 {
@@ -821,36 +1075,13 @@ S5Panel::S5Panel (S5Processor& p) : proc (p)
     restorePointsBtn.setColour (juce::TextButton::textColourOffId, phosBright);
     restorePointsBtn.onClick = [this] { waveView->restore(); };
     {
-        // Same order as S5Processor::PanelKey.
-        const char* names[] = { "RIGHT  >", "<  LEFT", "UP", "DOWN", "MODE", "MENU", "SUB MENU", "COMMAND", "EXECUTE", "INC  +", "DEC  -" };
-        for (int i = 0; i < 11; ++i)
-        {
-            auto& b = panelBtn[i];
-            b.setButtonText (names[i]);
-            b.setColour (juce::TextButton::buttonColourId, i == S5Processor::keyExecute ? juce::Colour (0xff4a1010) : phosBg);
-            b.setColour (juce::TextButton::textColourOffId, i == S5Processor::keyExecute ? juce::Colour (0xffff8080) : phosBright);
-            b.onClick = [this, i] { proc.pressPanelKey ((S5Processor::PanelKey) i); armExecuteBtn.setToggleState (proc.isExecuteArmed(), juce::dontSendNotification); };
-            addChildComponent (b);
-        }
-        armExecuteBtn.setClickingTogglesState (false);
-        armExecuteBtn.setColour (juce::TextButton::buttonColourId, phosBg);
-        armExecuteBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffc03030));
-        armExecuteBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xffff8080));
-        armExecuteBtn.setColour (juce::TextButton::textColourOnId, juce::Colours::white);
-        armExecuteBtn.onClick = [this]
-        {
-            proc.armExecute (! proc.isExecuteArmed());
-            armExecuteBtn.setToggleState (proc.isExecuteArmed(), juce::dontSendNotification);
-        };
-        addChildComponent (armExecuteBtn);
+        remoteView = std::make_unique<RemoteView> (*this);
+        addChildComponent (*remoteView);
         panelHint.setFont (mono (13.0f));
         panelHint.setColour (juce::Label::textColourId, phos);
         panelHint.setJustificationType (juce::Justification::topLeft);
-        panelHint.setText ("The keys of the S-550 front panel, sent over MIDI: watch the S-550 monitor.\n"
-                           "Keyboard: arrows move the cursor, + and - are INC and DEC (click the panel first).\n"
-                           "EXECUTE confirms what the S-550 screen asks, disk operations included: read the screen first. Press ARM EXECUTE, then EXECUTE within 5 s (one press only).\n"
-                           "Changes made this way are on the unit only: press GET to bring them into the editor.\n"
-                           "Not on the sampling screen (it does not take remote keys).",
+        panelHint.setText ("Keys sent over MIDI: watch the S-550 monitor. Dimmed keys have no known remote code. Keyboard: arrows, + and -. "
+                           "EXECUTE needs ARM first (5 s, one press). Changes stay on the unit: press GET to bring them in.",
                            juce::dontSendNotification);
         addChildComponent (panelHint);
     }
@@ -919,10 +1150,8 @@ void S5Panel::showPage (int pg)
     for (auto& b : nudgeBtn)
         b.setVisible (pg == wavePage);
     restorePointsBtn.setVisible (pg == wavePage);
-    for (auto& b : panelBtn)
-        b.setVisible (pg == panelPage);
+    remoteView->setVisible (pg == panelPage);
     panelHint.setVisible (pg == panelPage);
-    armExecuteBtn.setVisible (pg == panelPage);
     if (pg == panelPage)
         grabKeyboardFocus();
     waveZoomBtn.setVisible (pg == wavePage);
@@ -1041,23 +1270,10 @@ void S5Panel::resized()
         waveView->setBounds (w);
     }
     {
-        // PANEL page: MODE/MENU/SUB/COM on the left, the cursor cross in the middle, DEC/INC and EXECUTE on the right.
-        const auto a = inner;
-        const int bw = 150, bh = 56, cx = a.getX() + 560, cy = a.getY() + 130;
-        auto at = [&] (int k, int x, int y) { panelBtn[k].setBounds (x, y, bw, bh); };
-        at (S5Processor::keyMode, a.getX(), a.getY() + 40);
-        at (S5Processor::keyMenu, a.getX() + bw + 16, a.getY() + 40);
-        at (S5Processor::keySub, a.getX(), a.getY() + 40 + bh + 16);
-        at (S5Processor::keyCom, a.getX() + bw + 16, a.getY() + 40 + bh + 16);
-        at (S5Processor::keyUp, cx - bw / 2, cy - bh - 12);
-        at (S5Processor::keyDown, cx - bw / 2, cy + bh + 12);
-        at (S5Processor::keyLeft, cx - bw - bw / 2 - 12, cy);
-        at (S5Processor::keyRight, cx + bw / 2 + 12, cy);
-        at (S5Processor::keyDec, a.getRight() - 2 * bw - 16, a.getY() + 40);
-        at (S5Processor::keyInc, a.getRight() - bw, a.getY() + 40);
-        armExecuteBtn.setBounds (a.getRight() - bw, a.getY() + 40 + bh + 16, bw, 36);
-        at (S5Processor::keyExecute, a.getRight() - bw, a.getY() + 40 + bh + 60);
-        panelHint.setBounds (a.getX(), a.getY() + 360, a.getWidth(), 140);
+        // PANEL page: the RC-100 drawing, keeping its proportions; one line of help below.
+        auto a = inner;
+        panelHint.setBounds (a.removeFromBottom (34));
+        remoteView->setBounds (a);
     }
 }
 
@@ -1246,8 +1462,11 @@ void S5Panel::changeListenerCallback (juce::ChangeBroadcaster*) { refresh(); }
 
 void S5Panel::timerCallback()
 {
-    if (armExecuteBtn.getToggleState() != proc.isExecuteArmed())
-        armExecuteBtn.setToggleState (proc.isExecuteArmed(), juce::dontSendNotification);
+    if (page == panelPage && remoteArmed != proc.isExecuteArmed())
+    {
+        remoteArmed = proc.isExecuteArmed();
+        remoteView->repaint();
+    }
     for (auto s = proc.takeStatus(); s.isNotEmpty(); s = proc.takeStatus())
         statusText = s;
     const bool i = proc.midiInActivity.exchange (false), o = proc.midiOutActivity.exchange (false);
