@@ -163,9 +163,23 @@ int main (int argc, char** argv)
         proc.applyIncomingForTest();
     }
 
+    if (page == "keymap")
+    {
+        // A drum-kit style map: single-key zones over a filler tone, Key Mode V-Sw.
+        proc.setKeys (0, 0, s5::numKeys - 1, 0);
+        const int drums[] = { 1, 2, 3, 2, 4, 5, 4, 6, 7, 7, 8, 9 };
+        for (int i = 0; i < 12; ++i)
+            proc.setKeys (0, 24 + i, 24 + i, drums[i]);
+        proc.setKeys (0, 48, 60, 10);
+        proc.setKeys (1, 0, s5::numKeys - 1, 11);
+        proc.setValue (S5Processor::paramIndex ("p_keyMode"), 1);
+        proc.setValue (S5Processor::paramIndex ("p_velThresh"), 96);
+        for (double x = 2000; x < 2100; x += 2) { proc.setNowForTest (x); proc.runSenderTick (x); }
+        proc.selectTone (2);
+    }
     std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
     auto* editor = dynamic_cast<S5Editor*> (ed.get());
-    const juce::StringArray pages { "tone", "patch", "play", "library", "monitor", "wave", "panel" };
+    const juce::StringArray pages { "tone", "patch", "play", "library", "monitor", "wave", "panel", "keymap" };
     editor->showPage (juce::jmax (0, pages.indexOf (page)));
     juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
     const auto img = editor->createComponentSnapshot (editor->getLocalBounds(), true, scale);

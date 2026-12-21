@@ -6,8 +6,8 @@ const juce::Colour phos (0xff6dff9a), phosDim (0xff2f8f52), phosBg (0xff0a1a10),
 const juce::Colour rackTop (0xff26262a), rackBottom (0xff141416);
 constexpr int W = S5Panel::W, H = S5Panel::H;
 
-const juce::StringArray tabNames { "TONE", "PATCH", "PLAY", "LIBRARY", "MIDI MONITOR", "WAVE", "PANEL" };
-const int tabOrder[] = { 6, 2, 0, 5, 1, 3, 4 };   // PANEL, PLAY, TONE, WAVE, PATCH, LIBRARY, MIDI MONITOR
+const juce::StringArray tabNames { "TONE", "PATCH", "PLAY", "LIBRARY", "MIDI MONITOR", "WAVE", "PANEL", "KEYMAP" };
+const int tabOrder[] = { 6, 2, 0, 5, 7, 1, 3, 4 };   // PANEL, PLAY, TONE, WAVE, KEYMAP, PATCH, LIBRARY, MIDI MONITOR
 
 juce::Font mono (float h, bool bold = false)
 {
@@ -674,6 +674,369 @@ struct S5Panel::WaveView : public juce::Component
 };
 
 //==============================================================================
+// KEYMAP page, after the MAPPING view of Logic's Sampler: on the left the tones the current patch plays,
+// on the right one column per zone (a run of keys with the same tone) above a keyboard, and a strip with
+// the selected zone. Height follows the patch Key Mode: Normal/Unison only the 1st tone; V-Sw the 1st tone
+// below the velocity threshold and the 2nd above it (threshold line draggable); V-Mix/X-Fade two lanes.
+// Zone edges between two zones can be dragged: the keys passed over take the tone of the zone that grows,
+// so no key is ever left without a tone (there is no "none" on the S-550).
+struct S5Panel::KeymapView : public juce::Component
+{
+    explicit KeymapView (S5Panel& e) : ed (e) {}
+
+    struct Run { int row, from, to, tone; };
+    static constexpr float listW = 230.0f, kbH = 56.0f, stripH = 46.0f, headH = 22.0f;
+    const juce::Colour gold { 0xffe0b040 };
+
+    std::vector<uint8_t> patch() const { return ed.proc.getPatch (ed.proc.getCurrentPatch()); }
+    int keyMode (const std::vector<uint8_t>& p) const { return juce::jlimit (0, 4, (int) p[0x0f]); }
+    bool twoRows (int km) const { return km >= 1 && km <= 3; }
+
+    static std::vector<Run> runs (const std::vector<uint8_t>& p, int row)
+    {
+        std::vector<Run> out;
+        const int base = row == 0 ? s5::patchKey1 : s5::patchKey2;
+        int start = 0;
+        for (int k = 1; k <= s5::numKeys; ++k)
+            if (k == s5::numKeys || p[(size_t) (base + k)] != p[(size_t) (base + start)])
+            {
+                out.push_back ({ row, start, k - 1, (int) p[(size_t) (base + start)] });
+                start = k;
+            }
+        return out;
+    }
+
+    juce::Rectangle<float> mapArea() const
+    {
+        return getLocalBounds().toFloat().withTrimmedLeft (listW + 10).withTrimmedTop (headH).withTrimmedBottom (kbH + stripH + 6);
+    }
+    float keyW() const { return mapArea().getWidth() / (float) s5::numKeys; }
+    float keyX (int k) const { return mapArea().getX() + k * keyW(); }
+    int keyAtX (float x) const { return juce::jlimit (0, s5::numKeys - 1, (int) std::floor ((x - mapArea().getX()) / keyW())); }
+
+    // Lane of a row: whole height when only the 1st tone plays, else the 2nd tone above the 1st.
+    juce::Rectangle<float> lane (int row, int km, const std::vector<uint8_t>& p) const
+    {
+        auto a = mapArea();
+        if (! twoRows (km))
+            return row == 0 ? a : juce::Rectangle<float>();
+        float split = 0.5f;
+        if (km == 1)   // V-Sw: velocity upwards, 2nd tone above the threshold
+            split = 1.0f - juce::jlimit (1, 127, (int) p[0x10]) / 127.0f;
+        const float y = a.getY() + a.getHeight() * split;
+        return row == 1 ? a.withBottom (y) : a.withTop (y);
+    }
+
+    // The tone that covers most keys of a busy patch is drawn quieter: on drum disks it fills the unused keys.
+    int fillerTone (const std::vector<uint8_t>& p) const
+    {
+        int count[s5::numTones] {};
+        for (int k = 0; k < s5::numKeys; ++k)
+            ++count[juce::jlimit (0, s5::numTones - 1, (int) p[(size_t) (s5::patchKey1 + k)])];
+        int best = 0, distinct = 0;
+        for (int t = 0; t < s5::numTones; ++t)
+        {
+            distinct += count[t] > 0 ? 1 : 0;
+            if (count[t] > count[best]) best = t;
+        }
+        return distinct >= 3 && count[best] >= 24 ? best : -1;
+    }
+
+    std::vector<int> listedTones (const std::vector<uint8_t>& p) const
+    {
+        std::vector<int> out;
+        const int km = keyMode (p);
+        for (int row = 0; row < (twoRows (km) ? 2 : 1); ++row)
+            for (auto& r : runs (p, row))
+                if (std::find (out.begin(), out.end(), r.tone) == out.end())
+                    out.push_back (r.tone);
+        std::sort (out.begin(), out.end());
+        return out;
+    }
+
+    static juce::String noteName (int note)
+    {
+        static const char* n[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+        return juce::String (n[note % 12]) + juce::String (note / 12 - 1);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        if (! ed.proc.isPatchKnown (ed.proc.getCurrentPatch()))
+        {
+            g.setColour (phos);
+            g.setFont (mono (14.0f));
+            g.drawText ("This patch has not been read yet: press GET or GET ALL.", getLocalBounds(), juce::Justification::centred);
+            return;
+        }
+        const auto p = patch();
+        const int km = keyMode (p), filler = fillerTone (p), sel = ed.proc.getCurrentTone();
+
+        // Header
+        g.setFont (mono (12.0f, true));
+        g.setColour (phosBright);
+        juce::String head = patchLabel (ed.proc, ed.proc.getCurrentPatch()) + "    Key Mode " + s5::lists::keyMode[km];
+        if (km == 1) head << "    velocity threshold " << (int) p[0x10] << " (drag the line)";
+        if (km == 2 || km == 3) head << "    both tones sound: upper lane 2nd tone, lower lane 1st tone";
+        g.drawText (head, getLocalBounds().withTrimmedLeft ((int) listW + 10).removeFromTop ((int) headH - 4), juce::Justification::centredLeft, true);
+
+        // Tone list
+        auto list = getLocalBounds().toFloat().withWidth (listW);
+        g.setColour (phosBg);
+        g.fillRect (list);
+        g.setColour (phosLine);
+        g.drawRect (list, 1.0f);
+        g.setColour (phosDim);
+        g.setFont (mono (11.0f));
+        g.drawText ("TONES OF THE PATCH", list.removeFromTop (20).reduced (8, 0), juce::Justification::centredLeft);
+        rows.clear();
+        for (int t : listedTones (p))
+        {
+            auto r = list.removeFromTop (20);
+            rows.push_back ({ r, t });
+            if (t == sel)
+            {
+                g.setColour (gold.withAlpha (0.25f));
+                g.fillRect (r);
+            }
+            g.setColour (t == filler ? phosDim : toneColour (t));
+            g.fillRect (r.withWidth (6).reduced (0, 3).translated (6, 0));
+            g.setColour (t == sel ? gold : phos);
+            g.setFont (mono (12.0f, t == sel));
+            g.drawText (toneLabel (ed.proc, t), r.withTrimmedLeft (18), juce::Justification::centredLeft, true);
+        }
+
+        // Map background: a faint column per key, darker on black keys.
+        const auto a = mapArea();
+        g.setColour (juce::Colour (0xff06120b));
+        g.fillRect (a);
+        for (int k = 0; k < s5::numKeys; ++k)
+        {
+            const int pc = (s5::firstKey + k) % 12;
+            if (pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10)
+            {
+                g.setColour (juce::Colour (0xff030a06));
+                g.fillRect (juce::Rectangle<float> (keyX (k), a.getY(), keyW(), a.getHeight()));
+            }
+            if (pc == 0)
+            {
+                g.setColour (phosLine.withAlpha (0.6f));
+                g.fillRect (juce::Rectangle<float> (keyX (k), a.getY(), 1.0f, a.getHeight()));
+            }
+        }
+
+        // Zones
+        for (int row = 0; row < 2; ++row)
+        {
+            const auto ln = lane (row, km, p);
+            if (ln.isEmpty())
+                continue;
+            for (auto& r : runs (p, row))
+            {
+                auto z = juce::Rectangle<float> (keyX (r.from), ln.getY(), keyX (r.to + 1) - keyX (r.from), ln.getHeight()).reduced (1.0f, 2.0f);
+                const bool isSel = r.tone == sel, isFiller = r.tone == filler;
+                const bool isClicked = isSel && clicked.row == row && clicked.from == r.from;
+                juce::Colour c = isSel ? gold : isFiller ? phosLine : toneColour (r.tone).withMultipliedBrightness (0.75f);
+                g.setColour (c.withAlpha (isFiller && ! isSel ? 0.55f : 0.9f));
+                g.fillRoundedRectangle (z, 2.0f);
+                if (isClicked)
+                {
+                    g.setColour (juce::Colours::white);
+                    g.drawRoundedRectangle (z, 2.0f, 1.5f);
+                }
+                // Name: horizontal when the zone is wide enough, else vertical, letter by letter.
+                const juce::String name = ed.proc.isToneKnown (r.tone) ? ed.proc.toneName (r.tone).trim() : juce::String (s5::toneName (r.tone));
+                g.setColour (isSel ? juce::Colour (0xff1a1200) : isFiller ? phosDim : juce::Colour (0xff04140a));
+                if (z.getWidth() >= 60)
+                {
+                    g.setFont (mono (12.0f, true));
+                    g.drawText (juce::String (s5::toneName (r.tone)) + " " + name, z.reduced (4, 2).removeFromTop (16), juce::Justification::centredLeft, true);
+                }
+                else
+                {
+                    g.setFont (mono (juce::jmin (11.0f, z.getWidth() + 2.0f), true));
+                    float y = z.getY() + 3;
+                    for (auto ch : (juce::String (s5::toneName (r.tone)).replace ("-", "") + " " + name))
+                    {
+                        if (y + 11 > z.getBottom()) break;
+                        g.drawText (juce::String::charToString (ch), juce::Rectangle<float> (z.getX(), y, z.getWidth(), 11), juce::Justification::centred);
+                        y += 11;
+                    }
+                }
+            }
+        }
+        if (twoRows (km))
+        {
+            const float y = lane (0, km, p).getY();
+            g.setColour (km == 1 ? gold : phosDim);
+            g.fillRect (juce::Rectangle<float> (a.getX(), y - (km == 1 ? 1.5f : 0.5f), a.getWidth(), km == 1 ? 3.0f : 1.0f));
+            g.setFont (mono (10.0f));
+            g.drawText (km == 1 ? "2nd tone (velocity >= " + juce::String ((int) p[0x10]) + ")" : "2nd tone", juce::Rectangle<float> (a.getRight() - 220, a.getY() + 2, 216, 12), juce::Justification::centredRight);
+            g.drawText ("1st tone", juce::Rectangle<float> (a.getRight() - 220, a.getBottom() - 14, 216, 12), juce::Justification::centredRight);
+        }
+
+        // Keyboard; the original key of the selected tone in gold.
+        const int orig = ed.proc.isToneKnown (sel) ? (int) ed.proc.getTone (sel)[0x0c] : -1;
+        const float ky = a.getBottom() + 4;
+        for (int pass = 0; pass < 2; ++pass)
+            for (int k = 0; k < s5::numKeys; ++k)
+            {
+                const int note = s5::firstKey + k, pc = note % 12;
+                const bool black = pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10;
+                if (black != (pass == 1)) continue;
+                auto r = juce::Rectangle<float> (keyX (k), ky, keyW(), black ? kbH * 0.58f : kbH - 14);
+                g.setColour (note == orig ? gold : black ? juce::Colour (0xff101814) : juce::Colour (0xffd8e8dc));
+                g.fillRect (r.reduced (0.4f, 0.0f));
+                if (pc == 0)
+                {
+                    g.setColour (phos);
+                    g.setFont (mono (10.0f));
+                    g.drawText (noteName (note), juce::Rectangle<float> (keyX (k), ky + kbH - 13, 40, 12), juce::Justification::centredLeft);
+                }
+            }
+
+        // Strip of the selected zone
+        auto s = getLocalBounds().toFloat().withTrimmedLeft (listW + 10).removeFromBottom (stripH);
+        g.setColour (phosBg);
+        g.fillRect (s);
+        g.setColour (phosLine);
+        g.drawRect (s, 1.0f);
+        g.setFont (mono (12.0f));
+        g.setColour (phosBright);
+        juce::String info = "Zone  " + toneLabel (ed.proc, sel);
+        if (ed.proc.isToneKnown (sel))
+        {
+            const auto t = ed.proc.getTone (sel);
+            info << "    Orig key " << noteName (t[0x0c]) << " (" << (int) t[0x0c] << ")"
+                 << "    Fine " << ((int) (int8_t) t[0x25]) << "    Level " << (int) t[0x47];
+        }
+        if (clicked.tone == sel && clicked.from >= 0)
+            info << "    Keys " << noteName (s5::firstKey + clicked.from) << " to " << noteName (s5::firstKey + clicked.to)
+                 << " (" << (s5::firstKey + clicked.from) << "-" << (s5::firstKey + clicked.to) << ")  " << (clicked.row == 0 ? "1st" : "2nd") << " tone";
+        g.drawText (info, s.reduced (10, 0).removeFromTop (24), juce::Justification::centredLeft, true);
+        g.setColour (phosDim);
+        g.setFont (mono (11.0f));
+        g.drawText ("Click a zone to edit its tone (double click: TONE page). Drag the border between two zones to move it. "
+                    "Note names: C4 = MIDI 60 (Logic calls it C3).",
+                    s.reduced (10, 0).removeFromBottom (20), juce::Justification::centredLeft, true);
+    }
+
+    // Border between two adjacent zones of a row near x, or -1. Returns the first key right of the border.
+    int borderAt (const std::vector<uint8_t>& p, int row, float x) const
+    {
+        const auto rs = runs (p, row);
+        for (size_t i = 1; i < rs.size(); ++i)
+            if (std::abs (keyX (rs[i].from) - x) <= juce::jmax (3.0f, keyW() * 0.35f))
+                return rs[i].from;
+        return -1;
+    }
+
+    int rowAt (juce::Point<float> pt, const std::vector<uint8_t>& p) const
+    {
+        const int km = keyMode (p);
+        for (int row = 0; row < 2; ++row)
+            if (lane (row, km, p).contains (pt))
+                return row;
+        return -1;
+    }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        if (! ed.proc.isPatchKnown (ed.proc.getCurrentPatch()))
+            return;
+        const auto p = patch();
+        const int km = keyMode (p), row = rowAt (e.position, p);
+        const bool onThresh = km == 1 && std::abs (e.position.y - lane (0, km, p).getY()) <= 4.0f;
+        const bool onBorder = row >= 0 && borderAt (p, row, e.position.x) >= 0;
+        setMouseCursor (onThresh ? juce::MouseCursor::UpDownResizeCursor : onBorder ? juce::MouseCursor::LeftRightResizeCursor
+                                                                                    : juce::MouseCursor::NormalCursor);
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        drag = {};
+        if (! ed.proc.isPatchKnown (ed.proc.getCurrentPatch()))
+            return;
+        const auto p = patch();
+        for (auto& r : rows)
+            if (r.first.contains (e.position))
+            {
+                clicked = { -1, -1, -1, r.second };
+                ed.proc.selectTone (r.second);
+                repaint();
+                return;
+            }
+        const int km = keyMode (p);
+        if (km == 1 && std::abs (e.position.y - lane (0, km, p).getY()) <= 4.0f)
+        {
+            drag.thresh = true;
+            return;
+        }
+        const int row = rowAt (e.position, p);
+        if (row < 0)
+            return;
+        const int b = borderAt (p, row, e.position.x);
+        if (b >= 0)
+        {
+            const int base = row == 0 ? s5::patchKey1 : s5::patchKey2;
+            drag = { false, row, b, (int) p[(size_t) (base + b - 1)], (int) p[(size_t) (base + b)] };
+            return;
+        }
+        const int k = keyAtX (e.position.x);
+        for (auto& r : runs (p, row))
+            if (k >= r.from && k <= r.to)
+            {
+                clicked = r;
+                ed.proc.selectTone (r.tone);
+                if (e.getNumberOfClicks() > 1)
+                    ed.showPage (tonePage);
+            }
+        repaint();
+    }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (! ed.proc.isPatchKnown (ed.proc.getCurrentPatch()))
+            return;
+        const auto p = patch();
+        if (drag.thresh)
+        {
+            const auto a = mapArea();
+            const int v = juce::jlimit (1, 127, juce::roundToInt ((a.getBottom() - e.position.y) / a.getHeight() * 127.0f));
+            if (v != (int) p[0x10])
+                ed.proc.setValue (S5Processor::paramIndex ("p_velThresh"), v);
+            repaint();
+            return;
+        }
+        if (drag.row < 0)
+            return;
+        // New border: the first key of the right zone. It can not swallow a whole zone beyond the next border.
+        const int base = drag.row == 0 ? s5::patchKey1 : s5::patchKey2;
+        int lo = drag.border, hi = drag.border;
+        while (lo > 1 && p[(size_t) (base + lo - 2)] == (uint8_t) drag.left) --lo;
+        while (hi < s5::numKeys - 1 && p[(size_t) (base + hi)] == (uint8_t) drag.right) ++hi;
+        // lo: leftmost allowed border (left zone keeps one key), hi: rightmost (right zone keeps one key).
+        const int nb = juce::jlimit (lo, hi, juce::roundToInt ((e.position.x - mapArea().getX()) / keyW()));
+        if (nb == drag.border)
+            return;
+        if (nb > drag.border)
+            ed.proc.setKeys (drag.row, drag.border, nb - 1, drag.left);
+        else
+            ed.proc.setKeys (drag.row, nb, drag.border - 1, drag.right);
+        drag.border = nb;
+        repaint();
+    }
+
+    void mouseUp (const juce::MouseEvent&) override { drag = {}; }
+
+    struct Drag { bool thresh = false; int row = -1, border = -1, left = -1, right = -1; };
+    S5Panel& ed;
+    Drag drag;
+    Run clicked { -1, -1, -1, -1 };
+    std::vector<std::pair<juce::Rectangle<float>, int>> rows;
+};
+
+//==============================================================================
 // PANEL page: a drawing of the RC-100 remote controller (redrawn, no photo or logo), in the coordinates of a
 // 1152 x 639 front view, scaled to fit. Only keys with a known remote code are active; the others are drawn
 // dimmed and send nothing. MODE (not on the RC-100) and ARM EXECUTE are editor keys, marked as such.
@@ -1083,6 +1446,8 @@ S5Panel::S5Panel (S5Processor& p) : proc (p)
     restorePointsBtn.onClick = [this] { waveView->restore(); };
     {
         remoteView = std::make_unique<RemoteView> (*this);
+        keymapView = std::make_unique<KeymapView> (*this);
+        addChildComponent (*keymapView);
         addChildComponent (*remoteView);
         panelHint.setFont (mono (13.0f));
         panelHint.setColour (juce::Label::textColourId, phos);
@@ -1158,6 +1523,7 @@ void S5Panel::showPage (int pg)
         b.setVisible (pg == wavePage);
     restorePointsBtn.setVisible (pg == wavePage);
     remoteView->setVisible (pg == panelPage);
+    keymapView->setVisible (pg == keymapPage);
     panelHint.setVisible (pg == panelPage);
     if (pg == panelPage)
         grabKeyboardFocus();
@@ -1282,6 +1648,7 @@ void S5Panel::resized()
         panelHint.setBounds (a.removeFromBottom (34));
         remoteView->setBounds (a);
     }
+    keymapView->setBounds (inner);
 }
 
 void S5Panel::paint (juce::Graphics& g)
@@ -1448,6 +1815,7 @@ void S5Panel::refresh()
     tvfGraph->repaint();
     tvaGraph->repaint();
     keyMap->repaint();
+    keymapView->repaint();
     library->repaint();
     multiView->repaint();
 }

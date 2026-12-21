@@ -17,7 +17,7 @@ public:
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
 
-    enum Page { tonePage, patchPage, multiPage, libraryPage, monitorPage, wavePage, panelPage, numPages };
+    enum Page { tonePage, patchPage, multiPage, libraryPage, monitorPage, wavePage, panelPage, keymapPage, numPages };
     void showPage (int);
     S5Processor& proc;
 
@@ -29,6 +29,7 @@ public:
     struct MonitorView;
     struct WaveView;
     struct RemoteView;
+    struct KeymapView;
 
 private:
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
@@ -54,6 +55,7 @@ private:
     juce::TextButton readWaveBtn { "READ WAVE" }, waveZoomBtn { "ZOOM: LOOP" }, restorePointsBtn { "RESTORE POINTS" };
     juce::TextButton nudgeBtn[4];
     std::unique_ptr<RemoteView> remoteView;
+    std::unique_ptr<KeymapView> keymapView;
     juce::Label panelHint;
     bool remoteArmed = false;
     juce::TooltipWindow tooltips { this, 600 };
